@@ -22,6 +22,7 @@ import { CalibrateStage } from '@/ui/components/CalibrateStage';
 import { ProcessingStage } from '@/ui/components/ProcessingStage';
 import { ReviewExportStage } from '@/ui/components/ReviewExportStage';
 import { PrivacyPromiseModal } from '@/ui/components/PrivacyPromiseModal';
+import { UnsavedExportModal } from '@/ui/components/UnsavedExportModal';
 import { stageVariants } from '@/ui/motion';
 
 const THEME_STORAGE_KEY = 'ycsm-theme';
@@ -42,6 +43,11 @@ interface ErrorBannerState {
   message: string;
   retryAction?: () => void;
   retryLabel?: string;
+}
+
+interface PendingLeaveAction {
+  destinationLabel: string;
+  run: () => void;
 }
 
 function getInitialTheme(): ThemeMode {
@@ -91,6 +97,9 @@ export function App() {
   const [progress, setProgress] = useState<ProcessingProgress>(INITIAL_PROGRESS);
   const [result, setResult] = useState<AnonymizationResult | null>(null);
   const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
+  const [hasDownloadedExport, setHasDownloadedExport] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] =
+    useState<PendingLeaveAction | null>(null);
 
   const revokeOriginalUrl = useCallback(() => {
     if (originalUrlRef.current) {
@@ -158,13 +167,39 @@ export function App() {
     };
   }, []);
 
+  // Warn before accidental browser tab close / reload during processing or unsaved export
+  useEffect(() => {
+    const shouldWarn =
+      stage === 'processing' || (stage === 'review' && Boolean(result) && !hasDownloadedExport);
+    if (!shouldWarn) return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [stage, result, hasDownloadedExport]);
+
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  const handleResetToInput = useCallback(() => {
-    if (stage === 'processing') return;
+  const triggerExportDownload = useCallback(() => {
+    if (!outputVideoUrl || !result) return;
+    const anchor = document.createElement('a');
+    anchor.href = outputVideoUrl;
+    anchor.download = result.outputFileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    setHasDownloadedExport(true);
+  }, [outputVideoUrl, result]);
+
+  const performResetToInput = useCallback(() => {
+    setPendingLeaveAction(null);
     setErrorBanner(null);
+    setHasDownloadedExport(false);
     revokeOutputUrl();
     revokeOriginalUrl();
     setResult(null);
@@ -173,16 +208,38 @@ export function App() {
     setIssues([]);
     setProgress(INITIAL_PROGRESS);
     setStage('input');
-  }, [stage, revokeOriginalUrl, revokeOutputUrl]);
+  }, [revokeOriginalUrl, revokeOutputUrl]);
 
-  const handleReconfigure = useCallback(() => {
-    if (stage === 'processing') return;
+  const performReconfigure = useCallback(() => {
+    setPendingLeaveAction(null);
     setErrorBanner(null);
+    setHasDownloadedExport(false);
     revokeOutputUrl();
     setResult(null);
     setProgress(INITIAL_PROGRESS);
     setStage('calibrate');
-  }, [stage, revokeOutputUrl]);
+  }, [revokeOutputUrl]);
+
+  const guardUnsavedLeave = useCallback(
+    (destinationLabel: string, action: () => void) => {
+      if (stage === 'review' && result && !hasDownloadedExport) {
+        setPendingLeaveAction({ destinationLabel, run: action });
+        return;
+      }
+      action();
+    },
+    [stage, result, hasDownloadedExport],
+  );
+
+  const handleResetToInput = useCallback(() => {
+    if (stage === 'processing') return;
+    guardUnsavedLeave('Upload Another', performResetToInput);
+  }, [stage, guardUnsavedLeave, performResetToInput]);
+
+  const handleReconfigure = useCallback(() => {
+    if (stage === 'processing') return;
+    guardUnsavedLeave('Re-configure', performReconfigure);
+  }, [stage, guardUnsavedLeave, performReconfigure]);
 
   const handleSelectFile = useCallback(
     async (file: File) => {
@@ -297,6 +354,7 @@ export function App() {
       const nextOutputUrl = URL.createObjectURL(output.outputBlob);
       outputUrlRef.current = nextOutputUrl;
       setBackend(output.report.backendUsed);
+      setHasDownloadedExport(false);
       setResult(output);
       setOutputVideoUrl(nextOutputUrl);
       setStage('review');
@@ -489,6 +547,8 @@ export function App() {
                     outputUrl={outputVideoUrl}
                     metadata={metadata}
                     result={result}
+                    hasDownloaded={hasDownloadedExport}
+                    onDownload={triggerExportDownload}
                     onReconfigure={handleReconfigure}
                     onProcessAnother={handleResetToInput}
                   />
@@ -512,6 +572,28 @@ export function App() {
         <PrivacyPromiseModal
           open={privacyModalOpen}
           onClose={() => setPrivacyModalOpen(false)}
+        />
+
+        <UnsavedExportModal
+          open={Boolean(pendingLeaveAction && result)}
+          fileName={result?.outputFileName ?? ''}
+          fileSizeBytes={result?.report.outputSizeBytes ?? 0}
+          destinationLabel={pendingLeaveAction?.destinationLabel ?? 'Continue'}
+          onDownloadAndContinue={() => {
+            triggerExportDownload();
+            const action = pendingLeaveAction;
+            setPendingLeaveAction(null);
+            // Allow browser download dispatch to kick off before revoking the blob URL
+            window.setTimeout(() => {
+              action?.run();
+            }, 150);
+          }}
+          onDiscardAndContinue={() => {
+            const action = pendingLeaveAction;
+            setPendingLeaveAction(null);
+            action?.run();
+          }}
+          onCancel={() => setPendingLeaveAction(null)}
         />
       </div>
     </MotionConfig>

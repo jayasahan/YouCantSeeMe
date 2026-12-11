@@ -32,6 +32,8 @@ interface ReviewExportStageProps {
   outputUrl: string;
   metadata: VideoMetadata;
   result: AnonymizationResult;
+  hasDownloaded: boolean;
+  onDownload: () => void;
   onReconfigure: () => void;
   onProcessAnother: () => void;
 }
@@ -53,6 +55,8 @@ export function ReviewExportStage({
   outputUrl,
   metadata,
   result,
+  hasDownloaded,
+  onDownload,
   onReconfigure,
   onProcessAnother,
 }: ReviewExportStageProps) {
@@ -208,15 +212,6 @@ export function ReviewExportStage({
       event.preventDefault();
       setSplitPct(100);
     }
-  };
-
-  const handleDownload = () => {
-    const anchor = document.createElement('a');
-    anchor.href = outputUrl;
-    anchor.download = result.outputFileName;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
   };
 
   const verificationPct =
@@ -603,26 +598,32 @@ export function ReviewExportStage({
 
           {/* Export Actions */}
           <div className="space-y-2.5 pt-1">
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.98 }}
-              transition={SPRING_SNAPPY}
-              onClick={handleDownload}
-              className="font-mono-tech flex w-full items-center justify-between px-4 py-3.5 text-xs font-bold tracking-[0.1em] text-white uppercase shadow-sm transition-opacity hover:opacity-95"
-              style={{ backgroundColor: 'var(--accent-signal)' }}
+              onClick={onDownload}
+              className="font-mono-tech flex w-full cursor-pointer items-center justify-between px-4 py-3.5 text-xs font-bold tracking-[0.1em] text-white uppercase shadow-sm transition-transform duration-100 hover:opacity-95 active:scale-[0.98]"
+              style={{
+                backgroundColor: hasDownloaded
+                  ? 'var(--accent-ok)'
+                  : 'var(--accent-signal)',
+              }}
             >
               <span className="inline-flex items-center gap-2">
-                <Download className="h-4 w-4" aria-hidden="true" />
-                DOWNLOAD MP4
+                {hasDownloaded ? (
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                )}
+                {hasDownloaded ? 'SAVED — DOWNLOAD AGAIN' : 'DOWNLOAD MP4'}
               </span>
               <span className="opacity-90">{formatBytes(report.outputSizeBytes)}</span>
-            </motion.button>
+            </button>
 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={onReconfigure}
-                className="font-mono-tech inline-flex items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-3 py-2.5 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase transition-colors hover:bg-[var(--bg-subtle)]"
+                className="font-mono-tech inline-flex cursor-pointer items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-3 py-2.5 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase hover:bg-[var(--bg-subtle)]"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                 Re-configure
@@ -630,7 +631,7 @@ export function ReviewExportStage({
               <button
                 type="button"
                 onClick={onProcessAnother}
-                className="font-mono-tech inline-flex items-center justify-center gap-1.5 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase transition-colors hover:border-[var(--border-grid)] hover:bg-[var(--bg-subtle)]"
+                className="font-mono-tech inline-flex cursor-pointer items-center justify-center gap-1.5 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase hover:border-[var(--border-grid)] hover:bg-[var(--bg-subtle)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Another Video
