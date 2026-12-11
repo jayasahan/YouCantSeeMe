@@ -266,10 +266,10 @@ export function DropZoneStage({
           {/* Architectural Spec Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5 sm:px-6">
             <span className="font-mono-tech text-[10px] font-semibold tracking-[0.1em] text-[var(--ink-primary)] uppercase sm:text-[11px]">
-              ≤ 60s · ≤ 1080p · ≤ 50 MB · AUDIO PRESERVED
+              ≤ 5 MIN · ≤ 4K UHD · ≤ 250 MB · AUDIO PRESERVED
             </span>
             <span className="font-mono-tech text-[10px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase">
-              MP4 / M4V / MOV / WEBM → FAST-START MP4
+              OPFS DISK STREAMING · MP4 / MOV / WEBM → MP4
             </span>
           </div>
         </motion.div>

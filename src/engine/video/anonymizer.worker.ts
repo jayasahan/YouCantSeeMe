@@ -28,15 +28,23 @@ import type {
 } from '../types';
 import {
   buildOutputFileName,
-  normalizeEvenDimension,
   validateVideoGuardrails,
 } from './guardrails';
+import {
+  cleanupOpfsTempFiles,
+  computeExportDimensions,
+  createOpfsExportSession,
+  type OpfsExportSession,
+} from './opfsStream';
 import type { WorkerRequest, WorkerResponse } from './workerProtocol';
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 const detector = new YuNetDetector();
 const renderer = new FaceMaskRenderer();
+
+// Sweep any orphaned temporary OPFS exports left by previous crashed or closed tabs
+void cleanupOpfsTempFiles();
 
 let initPromise: Promise<InferenceBackend> | null = null;
 let initializedBackend: InferenceBackend | null = null;
@@ -343,7 +351,12 @@ async function initializeConversionWithFallbacks(
   input: Input,
   hasAudio: boolean,
   videoConfig: ConversionOptions['video'],
-): Promise<{ conversion: Conversion; target: BufferTarget; audioPreserved: boolean }> {
+): Promise<{
+  conversion: Conversion;
+  opfsSession: OpfsExportSession | null;
+  bufferTarget: BufferTarget | null;
+  audioPreserved: boolean;
+}> {
   const attempts: Array<{
     audio: ConversionOptions['audio'];
     video: ConversionOptions['video'];
@@ -380,10 +393,15 @@ async function initializeConversionWithFallbacks(
   let lastReason = 'Unable to configure a valid WebCodecs MP4 conversion pipeline.';
 
   for (const attempt of attempts) {
-    const target = new BufferTarget();
+    // Prefer OPFS disk-backed StreamTarget for flat memory on 5-min / 4K / 250 MB videos;
+    // fall back to in-memory BufferTarget when OPFS is unavailable (e.g. private windows).
+    const opfsSession = await createOpfsExportSession();
+    const bufferTarget = opfsSession ? null : new BufferTarget();
     const output = new Output({
-      format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
-      target,
+      format: new Mp4OutputFormat({
+        fastStart: opfsSession ? false : 'in-memory',
+      }),
+      target: opfsSession ? opfsSession.target : (bufferTarget as BufferTarget),
     });
 
     const conversion = await Conversion.init({
@@ -399,8 +417,12 @@ async function initializeConversionWithFallbacks(
       const hasOutputVideo = conversion.utilizedTracks.some((t) => t.isVideoTrack());
       if (hasOutputVideo) {
         const audioPreserved = conversion.utilizedTracks.some((t) => t.isAudioTrack());
-        return { conversion, target, audioPreserved };
+        return { conversion, opfsSession, bufferTarget, audioPreserved };
       }
+    }
+
+    if (opfsSession) {
+      await opfsSession.abort();
     }
 
     if (conversion.discardedTracks.length > 0) {
@@ -437,6 +459,8 @@ async function handleProcessVideo(
   };
 
   let input: Input | null = null;
+  let activeOpfsSession: OpfsExportSession | null = null;
+  let exportFinalized = false;
 
   try {
     if (!initializedBackend) {
@@ -497,8 +521,11 @@ async function handleProcessVideo(
       input.getPrimaryAudioTrack(),
     ]);
 
-    const evenDisplayW = normalizeEvenDimension(displayW);
-    const evenDisplayH = normalizeEvenDimension(displayH);
+    const { width: evenDisplayW, height: evenDisplayH } = computeExportDimensions(
+      displayW,
+      displayH,
+      Boolean(config.downscaleTo1080p),
+    );
     const estimatedFps =
       Number.isFinite(packetStats.averagePacketRate) &&
       packetStats.averagePacketRate > 0 &&
@@ -673,7 +700,7 @@ async function handleProcessVideo(
       return outputCanvas;
     };
 
-    const { conversion, target, audioPreserved } =
+    const { conversion, opfsSession, bufferTarget, audioPreserved } =
       await initializeConversionWithFallbacks(input, audioTrack !== null, {
         allowTransformationMetadata: false,
         width: evenDisplayW,
@@ -685,6 +712,7 @@ async function handleProcessVideo(
         process: processSample,
       });
 
+    activeOpfsSession = opfsSession;
     activeConversion = conversion;
     conversion.onProgress = (progressValue) => {
       mediabunnyProgress = progressValue;
@@ -706,32 +734,66 @@ async function handleProcessVideo(
       etaMs: 0,
     });
 
-    const outputBuffer = target.buffer;
-    if (!outputBuffer || outputBuffer.byteLength === 0) {
-      throw new Error('MP4 muxing finished with an empty output buffer.');
-    }
-
+    const outputFileName = buildOutputFileName(file.name);
     const totalProcessingMs = performance.now() - overallStartMs;
-    const report = metrics.buildReport({
-      uniqueTracksCreated: tracker.getTotalUniqueTracks(),
-      processingTimeMs: totalProcessingMs,
-      videoDurationSec: durationSec,
-      backendUsed,
-      outputSizeBytes: outputBuffer.byteLength,
-      audioPreserved,
-    });
 
-    postResponse(
-      {
+    if (opfsSession) {
+      const outputFile = await opfsSession.finalize(outputFileName);
+      exportFinalized = true;
+      if (outputFile.size === 0) {
+        await opfsSession.abort();
+        throw new Error('MP4 streaming finished with an empty output file.');
+      }
+
+      // Sweep any older temp files while keeping the newly finalized OPFS export intact
+      void cleanupOpfsTempFiles(opfsSession.fileName);
+
+      const report = metrics.buildReport({
+        uniqueTracksCreated: tracker.getTotalUniqueTracks(),
+        processingTimeMs: totalProcessingMs,
+        videoDurationSec: durationSec,
+        backendUsed,
+        outputSizeBytes: outputFile.size,
+        audioPreserved,
+        storageMode: 'opfs',
+      });
+
+      postResponse({
         id,
         type: 'RESULT',
         operation: 'PROCESS_VIDEO',
-        outputBuffer,
-        outputFileName: buildOutputFileName(file.name),
+        outputBlob: outputFile,
+        outputFileName,
         report,
-      },
-      [outputBuffer],
-    );
+      });
+    } else {
+      const outputBuffer = bufferTarget?.buffer ?? null;
+      if (!outputBuffer || outputBuffer.byteLength === 0) {
+        throw new Error('MP4 muxing finished with an empty output buffer.');
+      }
+
+      const report = metrics.buildReport({
+        uniqueTracksCreated: tracker.getTotalUniqueTracks(),
+        processingTimeMs: totalProcessingMs,
+        videoDurationSec: durationSec,
+        backendUsed,
+        outputSizeBytes: outputBuffer.byteLength,
+        audioPreserved,
+        storageMode: 'memory',
+      });
+
+      postResponse(
+        {
+          id,
+          type: 'RESULT',
+          operation: 'PROCESS_VIDEO',
+          outputBuffer,
+          outputFileName,
+          report,
+        },
+        [outputBuffer],
+      );
+    }
   } catch (error) {
     if (error instanceof ConversionCanceledError || cancelRequested) {
       postResponse({
@@ -751,6 +813,9 @@ async function handleProcessVideo(
       });
     }
   } finally {
+    if (activeOpfsSession && !exportFinalized) {
+      await activeOpfsSession.abort();
+    }
     activeConversion = null;
     activeProcessRequestId = null;
     cancelRequested = false;
@@ -840,6 +905,17 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequest>): void => {
 
     case 'CANCEL': {
       void handleCancel(req.id);
+      break;
+    }
+
+    case 'CLEANUP_TEMP': {
+      void cleanupOpfsTempFiles().finally(() => {
+        postResponse({
+          id: req.id,
+          type: 'RESULT',
+          operation: 'CLEANUP_TEMP',
+        });
+      });
       break;
     }
   }

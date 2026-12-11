@@ -6,6 +6,7 @@ import {
   normalizeEvenDimension,
   validateVideoGuardrails,
 } from './guardrails';
+import { computeExportDimensions } from './opfsStream';
 
 function makeValidMetadata(overrides: Partial<VideoMetadata> = {}): VideoMetadata {
   return {
@@ -50,6 +51,41 @@ describe('normalizeEvenDimension', () => {
   });
 });
 
+describe('computeExportDimensions', () => {
+  it('keeps native even dimensions when downscaleTo1080p is false', () => {
+    expect(computeExportDimensions(3840, 2160, false)).toEqual({
+      width: 3840,
+      height: 2160,
+    });
+    expect(computeExportDimensions(1920, 1080, false)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  it('downscales 4K landscape and portrait clips cleanly to 1080p', () => {
+    expect(computeExportDimensions(3840, 2160, true)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+    expect(computeExportDimensions(2160, 3840, true)).toEqual({
+      width: 1080,
+      height: 1920,
+    });
+  });
+
+  it('never upscales clips already <= 1080p when downscaleTo1080p is true', () => {
+    expect(computeExportDimensions(1280, 720, true)).toEqual({
+      width: 1280,
+      height: 720,
+    });
+    expect(computeExportDimensions(640, 360, true)).toEqual({
+      width: 640,
+      height: 360,
+    });
+  });
+});
+
 describe('validateVideoGuardrails', () => {
   it('returns no issues for a compliant landscape 1080p clip', () => {
     expect(validateVideoGuardrails(makeValidMetadata())).toEqual([]);
@@ -66,33 +102,48 @@ describe('validateVideoGuardrails', () => {
     expect(validateVideoGuardrails(portrait)).toEqual([]);
   });
 
-  it('flags DURATION_EXCEEDED above 60 seconds', () => {
+  it('emits non-blocking advisory warnings for 4K, >2 min, and >100 MB clips', () => {
     const issues = validateVideoGuardrails(
-      makeValidMetadata({ durationSec: YCSM_LIMITS.maxDurationSec + 0.5 }),
+      makeValidMetadata({
+        durationSec: 180,
+        displayWidth: 3840,
+        displayHeight: 2160,
+        fileSizeBytes: 150 * 1024 * 1024,
+      }),
+    );
+    expect(issues).toHaveLength(3);
+    expect(issues.every((i) => i.severity === 'warning')).toBe(true);
+    expect(issues.map((i) => i.code).sort()).toEqual([
+      'DURATION_EXCEEDED',
+      'RESOLUTION_EXCEEDED',
+      'SIZE_EXCEEDED',
+    ]);
+  });
+
+  it('flags DURATION_EXCEEDED error above 5 minutes (300s)', () => {
+    const issues = validateVideoGuardrails(
+      makeValidMetadata({ durationSec: YCSM_LIMITS.maxDurationSec + 1 }),
     );
     expect(issues).toHaveLength(1);
     expect(issues[0].code).toBe('DURATION_EXCEEDED');
     expect(issues[0].severity).toBe('error');
   });
 
-  it('flags RESOLUTION_EXCEEDED for 4K or >1080p short-side videos', () => {
-    const issues4k = validateVideoGuardrails(
-      makeValidMetadata({ displayWidth: 3840, displayHeight: 2160 }),
+  it('flags RESOLUTION_EXCEEDED error above 4K UHD', () => {
+    const issues5k = validateVideoGuardrails(
+      makeValidMetadata({ displayWidth: 5120, displayHeight: 2880 }),
     );
-    expect(issues4k.map((i) => i.code)).toContain('RESOLUTION_EXCEEDED');
-
-    const issuesWide = validateVideoGuardrails(
-      makeValidMetadata({ displayWidth: 2560, displayHeight: 1080 }),
-    );
-    expect(issuesWide.map((i) => i.code)).toContain('RESOLUTION_EXCEEDED');
+    expect(issues5k[0].code).toBe('RESOLUTION_EXCEEDED');
+    expect(issues5k[0].severity).toBe('error');
   });
 
-  it('flags SIZE_EXCEEDED above 50 MB', () => {
+  it('flags SIZE_EXCEEDED error above 250 MB', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({ fileSizeBytes: YCSM_LIMITS.maxFileSizeBytes + 1 }),
     );
     expect(issues).toHaveLength(1);
     expect(issues[0].code).toBe('SIZE_EXCEEDED');
+    expect(issues[0].severity).toBe('error');
   });
 
   it('flags NO_VIDEO_TRACK when dimensions are invalid', () => {
@@ -102,15 +153,16 @@ describe('validateVideoGuardrails', () => {
     expect(issues.map((i) => i.code)).toContain('NO_VIDEO_TRACK');
   });
 
-  it('reports multiple simultaneous guardrail violations', () => {
+  it('reports multiple simultaneous guardrail errors', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({
-        durationSec: 120,
-        displayWidth: 3840,
-        displayHeight: 2160,
-        fileSizeBytes: 80 * 1024 * 1024,
+        durationSec: 420,
+        displayWidth: 5120,
+        displayHeight: 2880,
+        fileSizeBytes: 320 * 1024 * 1024,
       }),
     );
+    expect(issues.every((i) => i.severity === 'error')).toBe(true);
     expect(issues.map((i) => i.code).sort()).toEqual([
       'DURATION_EXCEEDED',
       'RESOLUTION_EXCEEDED',

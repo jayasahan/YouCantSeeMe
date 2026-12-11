@@ -65,6 +65,8 @@ export interface AnonymizationConfig {
   privacyVerification: boolean;
   /** Optional detection cadence: 1 = every frame (recommended), 2 = every 2nd frame */
   detectEveryNFrames: 1 | 2;
+  /** Optional downscale for >1080p (4K) sources to 1080p for faster browser export */
+  downscaleTo1080p?: boolean;
 }
 
 export interface VideoMetadata {
@@ -126,6 +128,8 @@ export interface PrivacyReport {
   backendUsed: InferenceBackend;
   outputSizeBytes: number;
   audioPreserved: boolean;
+  /** Where the exported MP4 was assembled ('opfs' disk stream vs 'memory' buffer) */
+  storageMode?: 'opfs' | 'memory';
 }
 
 export interface AnonymizationResult {
@@ -168,5 +172,6 @@ export interface VideoAnonymizerEngine {
     onProgress: (progress: ProcessingProgress) => void,
   ): Promise<AnonymizationResult>;
   cancel(): void;
+  cleanupTemp?(): void;
   dispose(): void;
 }

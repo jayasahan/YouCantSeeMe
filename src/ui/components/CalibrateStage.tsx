@@ -74,6 +74,9 @@ export function CalibrateStage({
   const [showOriginal, setShowOriginal] = useState(false);
 
   const hasBlockingError = issues.some((issue) => issue.severity === 'error');
+  const isAbove1080p =
+    Math.min(metadata.displayWidth, metadata.displayHeight) > 1080 ||
+    Math.max(metadata.displayWidth, metadata.displayHeight) > 1920;
 
   const paintDisplayCanvas = useCallback((preferOriginal: boolean) => {
     const canvas = displayCanvasRef.current;
@@ -551,6 +554,19 @@ export function CalibrateStage({
                 })
               }
             />
+            {isAbove1080p && (
+              <PipelineToggleRow
+                label="Downscale 4K → 1080p"
+                description="Exports at crisp 1080p for up to 4× faster browser encoding."
+                checked={Boolean(config.downscaleTo1080p)}
+                onChange={(checked) =>
+                  onChangeConfig({
+                    ...config,
+                    downscaleTo1080p: checked,
+                  })
+                }
+              />
+            )}
           </div>
 
           {/* 4. Monospace File Spec Readout */}

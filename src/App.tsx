@@ -202,6 +202,7 @@ export function App() {
     setHasDownloadedExport(false);
     revokeOutputUrl();
     revokeOriginalUrl();
+    engineRef.current?.cleanupTemp?.();
     setResult(null);
     setSelectedFile(null);
     setMetadata(null);
@@ -215,6 +216,7 @@ export function App() {
     setErrorBanner(null);
     setHasDownloadedExport(false);
     revokeOutputUrl();
+    engineRef.current?.cleanupTemp?.();
     setResult(null);
     setProgress(INITIAL_PROGRESS);
     setStage('calibrate');

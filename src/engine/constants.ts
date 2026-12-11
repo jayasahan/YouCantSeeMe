@@ -1,10 +1,14 @@
 import type { AnonymizationConfig, MaskStyle, PrivacyStrength } from './types';
 
 export const YCSM_LIMITS = {
-  maxDurationSec: 60,
-  maxShortSidePx: 1080,
-  maxLongSidePx: 1920,
-  maxFileSizeBytes: 50 * 1024 * 1024, // 50 MB
+  maxDurationSec: 300, // 5 minutes via OPFS disk streaming
+  advisoryDurationSec: 120, // Suggest Fast 2x Cadence above 2 minutes
+  maxShortSidePx: 2160, // Up to 4K UHD (portrait & landscape)
+  maxLongSidePx: 3840,
+  advisoryShortSidePx: 1080,
+  advisoryLongSidePx: 1920,
+  maxFileSizeBytes: 250 * 1024 * 1024, // 250 MB via OPFS disk streaming
+  advisoryFileSizeBytes: 100 * 1024 * 1024, // Advisory note above 100 MB
   acceptedExtensions: ['.mp4', '.m4v', '.mov', '.webm'],
   acceptedMimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
 } as const;
@@ -117,4 +121,5 @@ export const DEFAULT_ANONYMIZATION_CONFIG: AnonymizationConfig = {
   temporalSmoothing: true,
   privacyVerification: true,
   detectEveryNFrames: 1,
+  downscaleTo1080p: false,
 };

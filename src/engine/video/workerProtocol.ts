@@ -34,6 +34,10 @@ export type WorkerRequest =
       id: string;
       type: 'CANCEL';
       targetRequestId?: string;
+    }
+  | {
+      id: string;
+      type: 'CLEANUP_TEMP';
     };
 
 export type WorkerResultResponse =
@@ -60,7 +64,10 @@ export type WorkerResultResponse =
       id: string;
       type: 'RESULT';
       operation: 'PROCESS_VIDEO';
-      outputBuffer: ArrayBuffer;
+      /** Disk-backed OPFS File when streamed to OPFS (zero RAM copy) */
+      outputBlob?: Blob;
+      /** Transferred ArrayBuffer fallback when OPFS is unavailable */
+      outputBuffer?: ArrayBuffer;
       outputFileName: string;
       report: PrivacyReport;
     }
@@ -68,6 +75,11 @@ export type WorkerResultResponse =
       id: string;
       type: 'RESULT';
       operation: 'CANCEL';
+    }
+  | {
+      id: string;
+      type: 'RESULT';
+      operation: 'CLEANUP_TEMP';
     };
 
 export type WorkerProgressResponse = {

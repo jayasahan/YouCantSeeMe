@@ -21,6 +21,7 @@ export interface BuildPrivacyReportParams {
   backendUsed: InferenceBackend;
   outputSizeBytes: number;
   audioPreserved: boolean;
+  storageMode?: 'opfs' | 'memory';
 }
 
 /**
@@ -172,6 +173,7 @@ export class PrivacyMetricsCollector {
       backendUsed: params.backendUsed,
       outputSizeBytes: Math.max(0, params.outputSizeBytes),
       audioPreserved: params.audioPreserved,
+      storageMode: params.storageMode,
     };
   }
 }

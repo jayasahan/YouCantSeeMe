@@ -105,7 +105,11 @@ export class LocalWorkerEngine implements VideoAnonymizerEngine {
         entry.resolve(msg.result);
         break;
       case 'PROCESS_VIDEO': {
-        const outputBlob = new Blob([msg.outputBuffer], { type: 'video/mp4' });
+        const outputBlob =
+          msg.outputBlob ??
+          (msg.outputBuffer
+            ? new Blob([msg.outputBuffer], { type: 'video/mp4' })
+            : new Blob([], { type: 'video/mp4' }));
         const result: AnonymizationResult = {
           outputBlob,
           outputFileName: msg.outputFileName,
@@ -115,6 +119,7 @@ export class LocalWorkerEngine implements VideoAnonymizerEngine {
         break;
       }
       case 'CANCEL':
+      case 'CLEANUP_TEMP':
         entry.resolve(undefined);
         break;
     }
@@ -232,6 +237,19 @@ export class LocalWorkerEngine implements VideoAnonymizerEngine {
       void this.init().catch(() => {
         // Initialization errors will surface naturally if the user retries
       });
+    }
+  }
+
+  public cleanupTemp(): void {
+    if (this.disposed || !this.worker) {
+      return;
+    }
+    const id = this.nextId('cleanup');
+    const request: WorkerRequest = { id, type: 'CLEANUP_TEMP' };
+    try {
+      this.worker.postMessage(request);
+    } catch {
+      // Ignore cleanup post failures if worker is terminating
     }
   }
 

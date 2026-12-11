@@ -15,9 +15,9 @@ export function normalizeEvenDimension(value: number): number {
 /**
  * Validates an inspected video's metadata against YCSM's browser-local guardrails:
  * - valid video dimensions
- * - max 60 seconds duration
- * - max 1080p short-side / 1920px long-side resolution (supports portrait & landscape)
- * - max 50 MB file size
+ * - max 5 minutes (300s) duration (advisory warning above 2 minutes)
+ * - max 4K UHD (2160p short-side / 3840px long-side; advisory above 1080p)
+ * - max 250 MB file size via OPFS disk streaming (advisory above 100 MB)
  */
 export function validateVideoGuardrails(metadata: VideoMetadata): GuardrailIssue[] {
   const issues: GuardrailIssue[] = [];
@@ -47,33 +47,53 @@ export function validateVideoGuardrails(metadata: VideoMetadata): GuardrailIssue
       issues.push({
         code: 'RESOLUTION_EXCEEDED',
         severity: 'error',
-        message: `Video resolution (${Math.round(displayW)}×${Math.round(displayH)}) exceeds the 1080p browser-local limit (${YCSM_LIMITS.maxLongSidePx}×${YCSM_LIMITS.maxShortSidePx}).`,
+        message: `Video resolution (${Math.round(displayW)}×${Math.round(displayH)}) exceeds the 4K UHD browser-local limit (${YCSM_LIMITS.maxLongSidePx}×${YCSM_LIMITS.maxShortSidePx}).`,
+      });
+    } else if (
+      shortSide > YCSM_LIMITS.advisoryShortSidePx ||
+      longSide > YCSM_LIMITS.advisoryLongSidePx
+    ) {
+      issues.push({
+        code: 'RESOLUTION_EXCEEDED',
+        severity: 'warning',
+        message: `High-resolution ${Math.round(displayW)}×${Math.round(displayH)} clip detected. Enable "Downscale 4K → 1080p" or "Fast 2× Cadence" for significantly faster local export.`,
       });
     }
   }
 
-  if (
-    Number.isFinite(metadata.durationSec) &&
-    metadata.durationSec > YCSM_LIMITS.maxDurationSec
-  ) {
-    issues.push({
-      code: 'DURATION_EXCEEDED',
-      severity: 'error',
-      message: `Video duration (${metadata.durationSec.toFixed(1)}s) exceeds the ${YCSM_LIMITS.maxDurationSec}s browser-local limit.`,
-    });
+  if (Number.isFinite(metadata.durationSec)) {
+    if (metadata.durationSec > YCSM_LIMITS.maxDurationSec) {
+      const mins = Math.round(YCSM_LIMITS.maxDurationSec / 60);
+      issues.push({
+        code: 'DURATION_EXCEEDED',
+        severity: 'error',
+        message: `Video duration (${metadata.durationSec.toFixed(1)}s) exceeds the ${mins}-minute (${YCSM_LIMITS.maxDurationSec}s) browser-local limit.`,
+      });
+    } else if (metadata.durationSec > YCSM_LIMITS.advisoryDurationSec) {
+      issues.push({
+        code: 'DURATION_EXCEEDED',
+        severity: 'warning',
+        message: `Long video (${Math.round(metadata.durationSec)}s). OPFS disk streaming will keep memory flat; enable "Fast 2× Cadence" to cut processing time nearly in half.`,
+      });
+    }
   }
 
-  if (
-    Number.isFinite(metadata.fileSizeBytes) &&
-    metadata.fileSizeBytes > YCSM_LIMITS.maxFileSizeBytes
-  ) {
+  if (Number.isFinite(metadata.fileSizeBytes)) {
     const sizeMb = (metadata.fileSizeBytes / (1024 * 1024)).toFixed(1);
     const limitMb = Math.round(YCSM_LIMITS.maxFileSizeBytes / (1024 * 1024));
-    issues.push({
-      code: 'SIZE_EXCEEDED',
-      severity: 'error',
-      message: `File size (${sizeMb} MB) exceeds the ${limitMb} MB browser-local limit.`,
-    });
+    if (metadata.fileSizeBytes > YCSM_LIMITS.maxFileSizeBytes) {
+      issues.push({
+        code: 'SIZE_EXCEEDED',
+        severity: 'error',
+        message: `File size (${sizeMb} MB) exceeds the ${limitMb} MB browser-local limit.`,
+      });
+    } else if (metadata.fileSizeBytes > YCSM_LIMITS.advisoryFileSizeBytes) {
+      issues.push({
+        code: 'SIZE_EXCEEDED',
+        severity: 'warning',
+        message: `Large file (${sizeMb} MB). Output will stream directly to local browser storage (OPFS) to keep RAM usage low.`,
+      });
+    }
   }
 
   return issues;

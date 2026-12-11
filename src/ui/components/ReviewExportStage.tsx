@@ -475,6 +475,7 @@ export function ReviewExportStage({
               </span>
               <span className="font-mono-tech text-[10px] font-semibold text-[var(--ink-secondary)]">
                 {formatBackendLabel(report.backendUsed)}
+                {report.storageMode ? ` · ${report.storageMode === 'opfs' ? 'OPFS' : 'RAM'}` : ''}
               </span>
             </div>
 
