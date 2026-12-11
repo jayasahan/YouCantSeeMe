@@ -14,6 +14,29 @@ type CanvasLike = OffscreenCanvas | HTMLCanvasElement;
 type Canvas2DContext = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 
 const INIT_TIMEOUT_MS = 25_000;
+const THREADED_WARMUP_TIMEOUT_MS = 8_000;
+
+function isCrossOriginIsolated(): boolean {
+  return typeof self !== 'undefined' && Boolean(self.crossOriginIsolated);
+}
+
+function getDesiredWasmThreads(): number {
+  if (!isCrossOriginIsolated()) {
+    return 1;
+  }
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+  return Math.max(1, Math.min(4, cores));
+}
+
+function getProductionWasmPaths(): string | undefined {
+  if (typeof import.meta !== 'undefined' && import.meta.env?.PROD) {
+    if (typeof self !== 'undefined' && self.location?.origin) {
+      return new URL(YUNET_CONFIG.ortWasmPath, self.location.origin).href;
+    }
+    return YUNET_CONFIG.ortWasmPath;
+  }
+  return undefined;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -79,15 +102,77 @@ export class YuNetDetector {
     return this.backend;
   }
 
+  private async verifySessionWithWarmup(session: InferenceSession): Promise<void> {
+    const inputName = session.inputNames[0] ?? 'input';
+    const meta = session.inputMetadata?.[0];
+    let warmH = 320;
+    let warmW = 320;
+    if (meta && meta.isTensor && meta.shape.length === 4) {
+      if (typeof meta.shape[2] === 'number' && meta.shape[2] > 0) warmH = meta.shape[2];
+      if (typeof meta.shape[3] === 'number' && meta.shape[3] > 0) warmW = meta.shape[3];
+    }
+
+    const dummy = new Float32Array(3 * warmH * warmW);
+    const inputTensor = new ortWasm.Tensor('float32', dummy, [1, 3, warmH, warmW]);
+    let outputs: InferenceSession.ReturnType | null = null;
+    try {
+      outputs = await session.run({ [inputName]: inputTensor });
+    } finally {
+      inputTensor.dispose?.();
+      if (outputs) {
+        for (const tensor of Object.values(outputs)) {
+          tensor.dispose?.();
+        }
+      }
+    }
+  }
+
   private async initializeSession(): Promise<InferenceBackend> {
-    // Always run single-threaded WASM SIMD inside our dedicated Web Worker.
-    // Nested Emscripten pthread workers inside a Vite-bundled ES module worker
-    // spawn recursive copies of the bundled worker via `new Worker(import.meta.url)`
-    // and deadlock in production builds. Single-threaded SIMD WASM avoids nested
-    // pthreads completely, uses less RAM, and runs reliably across all browsers.
-    ortWasm.env.wasm.numThreads = 1;
+    const prodWasmPaths = getProductionWasmPaths();
+    if (prodWasmPaths) {
+      ortWasm.env.wasm.wasmPaths = prodWasmPaths;
+    }
     ortWasm.env.wasm.simd = true;
 
+    const desiredThreads = getDesiredWasmThreads();
+
+    // 1. Try multi-threaded WASM SIMD (up to 4 cores) when cross-origin isolated.
+    // External unbundled `/ort/ort-wasm-simd-threaded.mjs` prevents pthread recursion,
+    // and the 1-frame warmup timeout guarantees we never hang if a browser restricts pthreads.
+    if (desiredThreads > 1) {
+      let threadedSession: InferenceSession | null = null;
+      try {
+        ortWasm.env.wasm.numThreads = desiredThreads;
+        threadedSession = await withTimeout(
+          ortWasm.InferenceSession.create(YUNET_CONFIG.modelUrl, {
+            executionProviders: ['wasm'],
+            graphOptimizationLevel: 'all',
+          }),
+          THREADED_WARMUP_TIMEOUT_MS,
+          'Multi-threaded WASM session creation',
+        );
+
+        await withTimeout(
+          this.verifySessionWithWarmup(threadedSession),
+          THREADED_WARMUP_TIMEOUT_MS,
+          'Multi-threaded WASM warmup inference',
+        );
+
+        this.configureSession(ortWasm, threadedSession, 'wasm-threaded');
+        return this.backend;
+      } catch (err) {
+        console.warn(
+          '[YCSM] Multi-threaded WASM unavailable or timed out, falling back to single-threaded SIMD:',
+          err,
+        );
+        if (threadedSession) {
+          void threadedSession.release().catch(() => {});
+        }
+      }
+    }
+
+    // 2. Guaranteed single-threaded WASM SIMD fallback
+    ortWasm.env.wasm.numThreads = 1;
     const session = await withTimeout(
       ortWasm.InferenceSession.create(YUNET_CONFIG.modelUrl, {
         executionProviders: ['wasm'],

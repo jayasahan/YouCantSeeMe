@@ -613,6 +613,25 @@ export function CalibrateStage({
                 })
               }
             />
+            {metadata.durationSec > 30 && config.detectEveryNFrames === 1 && (
+              <div className="flex items-center justify-between gap-2 bg-[var(--bg-canvas)] px-4 py-2.5">
+                <p className="text-[11px] leading-snug text-[var(--ink-secondary)]">
+                  Clip is <strong className="font-mono-tech text-[var(--ink-primary)]">{formatDuration(metadata.durationSec)}</strong> — enable 2× cadence to export nearly twice as fast with Kalman tracking.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeConfig({
+                      ...config,
+                      detectEveryNFrames: 2,
+                    })
+                  }
+                  className="font-mono-tech shrink-0 cursor-pointer border border-[var(--border-grid)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-bold tracking-[0.06em] text-[var(--ink-primary)] uppercase hover:bg-[var(--bg-subtle)]"
+                >
+                  Enable 2×
+                </button>
+              </div>
+            )}
             {isAbove1080p && (
               <PipelineToggleRow
                 label="Downscale 4K → 1080p"
