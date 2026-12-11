@@ -8,3 +8,9 @@ export {
   smoothTrackTimeline,
   type BidirectionalSmoothOptions,
 } from './bidirectionalSmoother';
+export {
+  computeHistogramSimilarity,
+  ExemptTrackMatcher,
+  extractAppearanceHistogram,
+  HISTOGRAM_LENGTH,
+} from './exemptMatcher';

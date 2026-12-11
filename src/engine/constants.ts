@@ -125,4 +125,5 @@ export const DEFAULT_ANONYMIZATION_CONFIG: AnonymizationConfig = {
   exportQuality: 'match-source',
   crowdRecallMode: false,
   twoPassSmoothing: false,
+  exemptProfiles: [],
 };

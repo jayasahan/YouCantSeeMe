@@ -15,10 +15,15 @@ import {
   type VideoSample,
 } from 'mediabunny';
 import { PRIVACY_PRESETS } from '../constants';
-import { YuNetDetector } from '../detection';
+import { computeIoU, YuNetDetector } from '../detection';
 import { FaceMaskRenderer } from '../masking/faceMaskRenderer';
 import { PrivacyMetricsCollector } from '../privacy/privacyVerifier';
-import { FaceTracker, detectionToMask, smoothTrackTimeline } from '../tracking';
+import {
+  ExemptTrackMatcher,
+  FaceTracker,
+  detectionToMask,
+  smoothTrackTimeline,
+} from '../tracking';
 import type {
   AnonymizationConfig,
   FaceDetection,
@@ -330,9 +335,20 @@ async function handlePreviewFrame(
       detectionToMask(det, preset, index + 1),
     );
 
+    const exemptMatcher = new ExemptTrackMatcher(config.exemptProfiles);
+    const previewAnchorTime = config.exemptProfiles?.[0]?.anchorTimeSec ?? 0;
+    const exemptedTrackIds = exemptMatcher.hasProfiles()
+      ? exemptMatcher.matchFrameTracks(srcCtx, masks, width, height, previewAnchorTime)
+      : new Set<number>();
+
+    const masksToBlur = masks.filter((m) => !exemptedTrackIds.has(m.trackId));
+    const exemptedDetectionIndices = masks
+      .map((m, idx) => (exemptedTrackIds.has(m.trackId) ? idx : -1))
+      .filter((idx) => idx >= 0);
+
     outCtx.clearRect(0, 0, width, height);
     outCtx.drawImage(srcCanvas, 0, 0);
-    renderer.applyMasks(outCtx, srcCanvas, masks, config, width, height);
+    renderer.applyMasks(outCtx, srcCanvas, masksToBlur, config, width, height);
 
     const outBitmap = outCanvas.transferToImageBitmap();
     postResponse(
@@ -343,7 +359,8 @@ async function handlePreviewFrame(
         result: {
           bitmap: outBitmap,
           detections,
-          masks,
+          masks: masksToBlur,
+          exemptedDetectionIndices,
           inferenceTimeMs: Number(inferenceTimeMs.toFixed(2)),
           backendUsed,
         },
@@ -564,6 +581,7 @@ async function handleProcessVideo(
 
     const preset = PRIVACY_PRESETS[config.privacyStrength];
     const tracker = new FaceTracker(preset, config.temporalSmoothing);
+    const exemptMatcher = new ExemptTrackMatcher(config.exemptProfiles);
     const metrics = new PrivacyMetricsCollector();
     const useTiled = Boolean(config.crowdRecallMode);
     const useTwoPass = Boolean(config.twoPassSmoothing);
@@ -729,37 +747,65 @@ async function handleProcessVideo(
         lowConfidenceCount = shouldDetect ? tracked.lowConfidenceCount : 0;
       }
 
-      // Copy original frame to outputCanvas and composite masks
+      // Exempt consenting subjects (1-to-1 track binding) while keeping bystanders anonymized
+      const exemptedIds = exemptMatcher.hasProfiles()
+        ? exemptMatcher.matchFrameTracks(
+            sourceCtx,
+            activeMasks,
+            evenDisplayW,
+            evenDisplayH,
+            sampleTimestamp,
+          )
+        : new Set<number>();
+
+      const masksToBlur =
+        exemptedIds.size > 0
+          ? activeMasks.filter((m) => !exemptedIds.has(m.trackId))
+          : activeMasks;
+      const exemptedMasks =
+        exemptedIds.size > 0
+          ? activeMasks.filter((m) => exemptedIds.has(m.trackId))
+          : [];
+
+      // Copy original frame to outputCanvas and composite masks for bystanders only
       outputCtx.clearRect(0, 0, evenDisplayW, evenDisplayH);
       outputCtx.drawImage(sourceCanvas, 0, 0);
       renderer.applyMasks(
         outputCtx,
         sourceCanvas,
-        activeMasks,
+        masksToBlur,
         config,
         evenDisplayW,
         evenDisplayH,
       );
 
-      // Sampled post-mask privacy verification pass (~every 15th frame containing faces)
-      if (config.privacyVerification && activeMasks.length > 0) {
+      // Sampled post-mask privacy verification pass (~every 15th frame containing blurred faces)
+      if (config.privacyVerification && masksToBlur.length > 0) {
         framesWithFacesCounter += 1;
         if (framesWithFacesCounter === 1 || framesWithFacesCounter % 15 === 0) {
           const verifyThreshold = Math.max(0.7, preset.scoreThreshold + 0.15);
-          const residual = await detector.detectFromCanvas(
+          const residualAll = await detector.detectFromCanvas(
             outputCanvas,
             evenDisplayW,
             evenDisplayH,
             verifyThreshold,
           );
-          metrics.recordVerificationCheck(sampleTimestamp, residual.length);
+          // Exclude intentionally unblurred consenting subjects from residual verification alerts
+          const residualBystanders =
+            exemptedMasks.length > 0
+              ? residualAll.filter(
+                  (det) =>
+                    !exemptedMasks.some((ex) => computeIoU(det.box, ex.box) > 0.18),
+                )
+              : residualAll;
+          metrics.recordVerificationCheck(sampleTimestamp, residualBystanders.length);
         }
       }
 
       metrics.recordFrame(
         sampleTimestamp,
         currentDetectedCount,
-        activeMasks,
+        masksToBlur,
         coastedCount,
         lowConfidenceCount,
       );
@@ -901,6 +947,7 @@ async function handleProcessVideo(
         storageMode: 'opfs',
         blurEngine: renderer.getBlurEngine(),
         outputBitrateBps: measuredBitrateBps,
+        exemptedTracksCount: exemptMatcher.getUniqueExemptedTrackCount(),
       });
 
       postResponse({
@@ -932,6 +979,7 @@ async function handleProcessVideo(
         storageMode: 'memory',
         blurEngine: renderer.getBlurEngine(),
         outputBitrateBps: measuredBitrateBps,
+        exemptedTracksCount: exemptMatcher.getUniqueExemptedTrackCount(),
       });
 
       postResponse(

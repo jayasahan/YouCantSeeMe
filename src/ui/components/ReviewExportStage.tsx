@@ -307,7 +307,7 @@ export function ReviewExportStage({
             <div
               role="radiogroup"
               aria-label="Comparison view mode"
-              className="glass-pill absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center rounded-full border border-white/15 p-1"
+              className="glass-pill absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center rounded-full border border-white/15 p-1"
               style={{ backgroundColor: 'var(--glass-video-bg)' }}
             >
               {COMPARE_MODES.map((item) => {
@@ -494,6 +494,11 @@ export function ReviewExportStage({
               <ReportCell
                 label="UNIQUE TRACKS"
                 value={`${report.uniqueTracksCreated}`}
+                sub={
+                  report.exemptedTracksCount && report.exemptedTracksCount > 0
+                    ? `${report.exemptedTracksCount} EXEMPT SHARP`
+                    : undefined
+                }
               />
               <ReportCell
                 label="PROCESSING SPEED"

@@ -207,6 +207,11 @@ export function App() {
     setSelectedFile(null);
     setMetadata(null);
     setIssues([]);
+    setConfig((prev) =>
+      prev.exemptProfiles && prev.exemptProfiles.length > 0
+        ? { ...prev, exemptProfiles: [] }
+        : prev,
+    );
     setProgress(INITIAL_PROGRESS);
     setStage('input');
   }, [revokeOriginalUrl, revokeOutputUrl]);
@@ -264,6 +269,11 @@ export function App() {
         setOriginalVideoUrl(nextUrl);
         setMetadata(inspected.metadata);
         setIssues(inspected.issues);
+        setConfig((prev) =>
+          prev.exemptProfiles && prev.exemptProfiles.length > 0
+            ? { ...prev, exemptProfiles: [] }
+            : prev,
+        );
         setResult(null);
         setStage('calibrate');
       } catch (err) {

@@ -57,6 +57,24 @@ export interface TrackedFaceMask {
   box: BoundingBox;
 }
 
+export interface ExemptFaceProfile {
+  id: string;
+  label: string;
+  /** Video timestamp (seconds) where the user clicked this consenting subject */
+  anchorTimeSec: number;
+  /** Normalized [0..1] bounding box at click time */
+  anchorNormBox: {
+    cx: number;
+    cy: number;
+    width: number;
+    height: number;
+  };
+  /** Ephemeral 48-bin L2-normalized face+torso color histogram (strictly in-RAM, never stored) */
+  appearanceHistogram: number[];
+  /** Optional tiny in-RAM UI thumbnail for the calibration chip */
+  thumbnailDataUrl?: string;
+}
+
 export interface AnonymizationConfig {
   privacyStrength: PrivacyStrength;
   maskStyle: MaskStyle;
@@ -74,6 +92,8 @@ export interface AnonymizationConfig {
   crowdRecallMode?: boolean;
   /** Runs Pass 1 scan + bidirectional track smoothing (zero entry lag & gap bridging) before encoding */
   twoPassSmoothing?: boolean;
+  /** Ephemeral consenting subjects selected by the user to remain unblurred */
+  exemptProfiles?: ExemptFaceProfile[];
 }
 
 export interface VideoMetadata {
@@ -143,6 +163,8 @@ export interface PrivacyReport {
   blurEngine?: 'webgl2' | 'canvas2d';
   /** Measured output video bitrate in bits per second */
   outputBitrateBps?: number;
+  /** Number of unique consenting tracks kept sharp via Click-to-Exempt */
+  exemptedTracksCount?: number;
 }
 
 export interface AnonymizationResult {
@@ -155,6 +177,8 @@ export interface FramePreviewResult {
   bitmap: ImageBitmap;
   detections: FaceDetection[];
   masks: TrackedFaceMask[];
+  /** Indices into `detections` that matched a consenting exempt profile */
+  exemptedDetectionIndices?: number[];
   inferenceTimeMs: number;
   backendUsed: InferenceBackend;
 }

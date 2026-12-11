@@ -24,6 +24,7 @@ export interface BuildPrivacyReportParams {
   storageMode?: 'opfs' | 'memory';
   blurEngine?: 'webgl2' | 'canvas2d';
   outputBitrateBps?: number;
+  exemptedTracksCount?: number;
 }
 
 /**
@@ -178,6 +179,7 @@ export class PrivacyMetricsCollector {
       storageMode: params.storageMode,
       blurEngine: params.blurEngine,
       outputBitrateBps: params.outputBitrateBps,
+      exemptedTracksCount: params.exemptedTracksCount,
     };
   }
 }

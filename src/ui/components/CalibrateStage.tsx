@@ -8,10 +8,14 @@ import {
   Eye,
   Loader2,
   ScanFace,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import type {
   AnonymizationConfig,
+  ExemptFaceProfile,
   ExportQuality,
+  FaceDetection,
   FramePreviewResult,
   GuardrailIssue,
   MaskStyle,
@@ -19,6 +23,10 @@ import type {
   VideoMetadata,
 } from '@/engine/types';
 import { MASK_STYLE_META, PRIVACY_PRESETS } from '@/engine/constants';
+import {
+  computeHistogramSimilarity,
+  extractAppearanceHistogram,
+} from '@/engine/tracking';
 import { EXPORT_QUALITY_PRESETS } from '@/engine/video/qualityConfig';
 import { formatBitrate, formatBytes, formatDuration, formatTimestamp } from '@/ui/format';
 import { SPRING_SNAPPY } from '@/ui/motion';
@@ -75,6 +83,14 @@ export function CalibrateStage({
   const [facesDetected, setFacesDetected] = useState<number | null>(null);
   const [inferenceMs, setInferenceMs] = useState<number | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [previewDetections, setPreviewDetections] = useState<FaceDetection[]>([]);
+  const [exemptedIndices, setExemptedIndices] = useState<number[]>([]);
+  const [frameDims, setFrameDims] = useState<{ w: number; h: number }>({
+    w: Math.max(1, metadata.displayWidth),
+    h: Math.max(1, metadata.displayHeight),
+  });
+
+  const exemptProfiles = config.exemptProfiles ?? [];
 
   const hasBlockingError = issues.some((issue) => issue.severity === 'error');
   const isAbove1080p =
@@ -125,6 +141,9 @@ export function CalibrateStage({
         }
         anonymizedBitmapRef.current = result.bitmap;
         setFacesDetected(result.detections.length);
+        setPreviewDetections(result.detections);
+        setExemptedIndices(result.exemptedDetectionIndices ?? []);
+        setFrameDims({ w: rawCanvas.width, h: rawCanvas.height });
         setInferenceMs(result.inferenceTimeMs);
         setIsPreviewLoading(false);
         paintDisplayCanvas(false);
@@ -197,8 +216,87 @@ export function CalibrateStage({
     config.privacyVerification,
     config.detectEveryNFrames,
     config.crowdRecallMode,
+    config.exemptProfiles,
     runPreviewFromRawCanvas,
   ]);
+
+  const handleToggleFaceExempt = useCallback(
+    (det: FaceDetection, isCurrentlyExempt: boolean) => {
+      const rawCanvas = rawCanvasRef.current;
+      if (!rawCanvas || rawCanvas.width === 0 || rawCanvas.height === 0) return;
+      const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+      if (!rawCtx) return;
+
+      const hist = extractAppearanceHistogram(
+        rawCtx,
+        det.box,
+        rawCanvas.width,
+        rawCanvas.height,
+      );
+      const normCx = (det.box.x + det.box.width * 0.5) / rawCanvas.width;
+      const normCy = (det.box.y + det.box.height * 0.5) / rawCanvas.height;
+      const existing = configRef.current.exemptProfiles ?? [];
+
+      if (isCurrentlyExempt && existing.length > 0) {
+        // Find the closest matching exempt profile and remove it
+        let bestIdx = 0;
+        let bestScore = -1;
+        existing.forEach((p, idx) => {
+          const sim = computeHistogramSimilarity(p.appearanceHistogram, hist);
+          const dist = Math.hypot(p.anchorNormBox.cx - normCx, p.anchorNormBox.cy - normCy);
+          const score = sim + Math.max(0, 0.3 - dist);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        });
+        const nextProfiles = existing.filter((_, idx) => idx !== bestIdx);
+        onChangeConfig({ ...configRef.current, exemptProfiles: nextProfiles });
+        return;
+      }
+
+      // Capture a tiny 48x48 ephemeral thumbnail strictly in RAM for the calibration chip
+      let thumbnailDataUrl: string | undefined;
+      try {
+        const thumb = document.createElement('canvas');
+        thumb.width = 48;
+        thumb.height = 48;
+        const tCtx = thumb.getContext('2d');
+        if (tCtx) {
+          const pad = Math.max(det.box.width, det.box.height) * 0.25;
+          const sx = Math.max(0, det.box.x - pad);
+          const sy = Math.max(0, det.box.y - pad);
+          const sw = Math.min(rawCanvas.width - sx, det.box.width + pad * 2);
+          const sh = Math.min(rawCanvas.height - sy, det.box.height + pad * 2);
+          tCtx.drawImage(rawCanvas, sx, sy, sw, sh, 0, 0, 48, 48);
+          thumbnailDataUrl = thumb.toDataURL('image/jpeg', 0.78);
+        }
+      } catch {
+        thumbnailDataUrl = undefined;
+      }
+
+      const nextNum = existing.length + 1;
+      const newProfile: ExemptFaceProfile = {
+        id: `exempt-${Date.now()}-${nextNum}`,
+        label: `Subject ${String(nextNum).padStart(2, '0')}`,
+        anchorTimeSec: scrubTime,
+        anchorNormBox: {
+          cx: normCx,
+          cy: normCy,
+          width: det.box.width / rawCanvas.width,
+          height: det.box.height / rawCanvas.height,
+        },
+        appearanceHistogram: hist,
+        thumbnailDataUrl,
+      };
+
+      onChangeConfig({
+        ...configRef.current,
+        exemptProfiles: [...existing, newProfile],
+      });
+    },
+    [onChangeConfig, scrubTime],
+  );
 
   const handleVideoLoadedData = () => {
     const video = videoRef.current;
@@ -273,15 +371,82 @@ export function CalibrateStage({
         <div className="brutal-border flex flex-col overflow-hidden bg-[var(--bg-surface)] lg:col-span-8">
           {/* Dark Precision Video Viewport */}
           <div className="relative flex min-h-[280px] items-center justify-center bg-[#09090B] sm:min-h-[420px] lg:min-h-[480px]">
-            <canvas
-              ref={displayCanvasRef}
-              aria-label={
-                showOriginal
-                  ? 'Original unmasked video frame preview'
-                  : 'AI anonymized video frame preview'
-              }
-              className="max-h-[540px] w-full object-contain"
-            />
+            <div className="relative inline-block max-h-[540px] max-w-full">
+              <canvas
+                ref={displayCanvasRef}
+                aria-label={
+                  showOriginal
+                    ? 'Original unmasked video frame preview'
+                    : 'AI anonymized video frame preview'
+                }
+                className="block max-h-[540px] max-w-full h-auto w-auto"
+              />
+
+              {/* Interactive Click-to-Exempt Swiss Crosshair Overlay */}
+              {videoReady && !showOriginal && previewDetections.length > 0 && (
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  aria-label="Detected faces — click any face to keep it sharp"
+                >
+                  {previewDetections.map((det, idx) => {
+                    const isExempt = exemptedIndices.includes(idx);
+                    const leftPct = (det.box.x / frameDims.w) * 100;
+                    const topPct = (det.box.y / frameDims.h) * 100;
+                    const widthPct = (det.box.width / frameDims.w) * 100;
+                    const heightPct = (det.box.height / frameDims.h) * 100;
+
+                    return (
+                      <button
+                        key={`face-hit-${idx}-${Math.round(det.box.x)}-${Math.round(det.box.y)}`}
+                        type="button"
+                        onClick={() => handleToggleFaceExempt(det, isExempt)}
+                        aria-pressed={isExempt}
+                        aria-label={
+                          isExempt
+                            ? `Face ${idx + 1} exempted (kept sharp) — click to blur`
+                            : `Face ${idx + 1} anonymized — click to keep sharp`
+                        }
+                        title={
+                          isExempt
+                            ? 'Exempted (kept sharp) — click to re-enable blur'
+                            : 'Click to exempt consenting face (keep sharp)'
+                        }
+                        className="group pointer-events-auto absolute cursor-pointer rounded-sm border transition-all duration-150 focus-visible:outline-2"
+                        style={{
+                          left: `${leftPct}%`,
+                          top: `${topPct}%`,
+                          width: `${widthPct}%`,
+                          height: `${heightPct}%`,
+                          borderColor: isExempt
+                            ? 'var(--accent-ok)'
+                            : 'rgba(255, 255, 255, 0.35)',
+                          borderStyle: isExempt ? 'solid' : 'dashed',
+                          borderWidth: isExempt ? '2px' : '1px',
+                          backgroundColor: isExempt
+                            ? 'rgba(18, 128, 92, 0.08)'
+                            : 'transparent',
+                        }}
+                      >
+                        <span
+                          className={`font-mono-tech pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-bold tracking-[0.06em] text-white uppercase shadow-sm transition-opacity ${
+                            isExempt
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+                          }`}
+                          style={{
+                            backgroundColor: isExempt
+                              ? 'var(--accent-ok)'
+                              : 'rgba(17, 17, 19, 0.85)',
+                          }}
+                        >
+                          {isExempt ? 'EXEMPT · SHARP' : 'CLICK TO EXEMPT'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {!videoReady && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[#F5F5F0]/80">
@@ -527,6 +692,95 @@ export function CalibrateStage({
             <p className="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
               {MASK_STYLE_META[config.maskStyle].description}
             </p>
+          </div>
+
+          {/* 2.2. Consenting Subjects (Click-to-Exempt) */}
+          <div className="brutal-border bg-[var(--bg-surface)] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <UserCheck
+                  className="h-3.5 w-3.5"
+                  style={{
+                    color:
+                      exemptProfiles.length > 0
+                        ? 'var(--accent-ok)'
+                        : 'var(--ink-secondary)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="font-mono-tech text-[11px] font-bold tracking-[0.1em] text-[var(--ink-primary)] uppercase">
+                  CONSENTING SUBJECTS
+                </span>
+              </div>
+              {exemptProfiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeConfig({ ...config, exemptProfiles: [] })
+                  }
+                  className="font-mono-tech cursor-pointer text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-secondary)] uppercase hover:text-[var(--ink-primary)]"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+
+            {exemptProfiles.length === 0 ? (
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                Click any face directly on the preview to keep consenting people sharp while blurring bystanders. Ephemeral in RAM — never stored.
+              </p>
+            ) : (
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  {exemptProfiles.map((profile) => (
+                    <div
+                      key={profile.id}
+                      className="inline-flex items-center gap-2 rounded-full border py-1 pr-2 pl-1"
+                      style={{
+                        borderColor: 'var(--accent-ok)',
+                        backgroundColor: 'var(--accent-ok-soft)',
+                      }}
+                    >
+                      {profile.thumbnailDataUrl ? (
+                        <img
+                          src={profile.thumbnailDataUrl}
+                          alt={profile.label}
+                          className="h-6 w-6 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-white"
+                          style={{ backgroundColor: 'var(--accent-ok)' }}
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                      <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[var(--ink-primary)] uppercase">
+                        {profile.label} · SHARP
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeConfig({
+                            ...config,
+                            exemptProfiles: exemptProfiles.filter(
+                              (p) => p.id !== profile.id,
+                            ),
+                          })
+                        }
+                        aria-label={`Remove ${profile.label} exemption`}
+                        className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-black/10 hover:text-[var(--ink-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <p className="font-mono-tech text-[10px] text-[var(--ink-secondary)]">
+                  1-TO-1 LOCAL TRACK MATCHING · ZERO BIOMETRIC DB
+                </p>
+              </div>
+            )}
           </div>
 
           {/* 2.5. Export Video Quality (Source-Matched Bitrate) */}
