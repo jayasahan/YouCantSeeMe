@@ -13,16 +13,31 @@ type OrtModule = typeof ortWasm;
 type CanvasLike = OffscreenCanvas | HTMLCanvasElement;
 type Canvas2DContext = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 
-function isCrossOriginIsolated(): boolean {
-  return typeof self !== 'undefined' && Boolean(self.crossOriginIsolated);
+const INIT_TIMEOUT_MS = 25_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
-function getDesiredWasmThreads(): number {
-  if (!isCrossOriginIsolated()) {
-    return 1;
-  }
-  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
-  return Math.max(1, Math.min(4, cores));
+function chooseAdaptiveInputDim(srcWidth: number, srcHeight: number): number {
+  const maxDim = Math.max(srcWidth, srcHeight);
+  if (maxDim <= 640) return 384;
+  if (maxDim <= 1280) return 512;
+  return YUNET_CONFIG.inputWidth;
 }
 
 export class YuNetDetector {
@@ -31,6 +46,8 @@ export class YuNetDetector {
   private initPromise: Promise<InferenceBackend> | null = null;
   private backend: InferenceBackend = 'wasm-single';
   private inputName: string = 'input';
+  private fixedInputWidth: number | null = null;
+  private fixedInputHeight: number | null = null;
   private inputWidth: number = YUNET_CONFIG.inputWidth;
   private inputHeight: number = YUNET_CONFIG.inputHeight;
 
@@ -63,35 +80,22 @@ export class YuNetDetector {
   }
 
   private async initializeSession(): Promise<InferenceBackend> {
-    const desiredThreads = getDesiredWasmThreads();
-
-    // 1. Prefer multi-threaded SIMD WASM when cross-origin isolated.
-    // For the ultra-lightweight 227 KB YuNet CNN, multi-threaded WASM SIMD avoids
-    // WebGPU/JSPI worker readback stalls while running reliably across all browsers.
-    if (desiredThreads > 1) {
-      try {
-        ortWasm.env.wasm.numThreads = desiredThreads;
-        const session = await ortWasm.InferenceSession.create(YUNET_CONFIG.modelUrl, {
-          executionProviders: ['wasm'],
-          graphOptimizationLevel: 'all',
-        });
-
-        this.configureSession(ortWasm, session, 'wasm-threaded');
-        return this.backend;
-      } catch (err) {
-        console.warn(
-          '[YCSM] Multi-threaded WASM initialization failed, falling back to single-threaded WASM:',
-          err,
-        );
-      }
-    }
-
-    // 2. Guaranteed single-threaded WASM fallback
+    // Always run single-threaded WASM SIMD inside our dedicated Web Worker.
+    // Nested Emscripten pthread workers inside a Vite-bundled ES module worker
+    // spawn recursive copies of the bundled worker via `new Worker(import.meta.url)`
+    // and deadlock in production builds. Single-threaded SIMD WASM avoids nested
+    // pthreads completely, uses less RAM, and runs reliably across all browsers.
     ortWasm.env.wasm.numThreads = 1;
-    const session = await ortWasm.InferenceSession.create(YUNET_CONFIG.modelUrl, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
+    ortWasm.env.wasm.simd = true;
+
+    const session = await withTimeout(
+      ortWasm.InferenceSession.create(YUNET_CONFIG.modelUrl, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      }),
+      INIT_TIMEOUT_MS,
+      'YuNet ONNX session initialization',
+    );
 
     this.configureSession(ortWasm, session, 'wasm-single');
     return this.backend;
@@ -107,23 +111,25 @@ export class YuNetDetector {
     this.backend = backend;
     this.inputName = session.inputNames[0] ?? 'input';
 
-    let targetWidth: number = YUNET_CONFIG.inputWidth;
-    let targetHeight: number = YUNET_CONFIG.inputHeight;
+    let fixedW: number | null = null;
+    let fixedH: number | null = null;
 
     const meta = session.inputMetadata?.[0];
     if (meta && meta.isTensor && meta.shape.length === 4) {
       const hDim = meta.shape[2];
       const wDim = meta.shape[3];
       if (typeof hDim === 'number' && hDim > 0 && hDim % 32 === 0) {
-        targetHeight = hDim;
+        fixedH = hDim;
       }
       if (typeof wDim === 'number' && wDim > 0 && wDim % 32 === 0) {
-        targetWidth = wDim;
+        fixedW = wDim;
       }
     }
 
-    this.inputWidth = targetWidth;
-    this.inputHeight = targetHeight;
+    this.fixedInputWidth = fixedW;
+    this.fixedInputHeight = fixedH;
+    this.inputWidth = fixedW ?? YUNET_CONFIG.inputWidth;
+    this.inputHeight = fixedH ?? YUNET_CONFIG.inputHeight;
     this.inputBuffer = new Float32Array(3 * this.inputWidth * this.inputHeight);
   }
 
@@ -181,6 +187,15 @@ export class YuNetDetector {
     const session = this.session;
     if (!session) {
       throw new Error('YuNetDetector session is not available.');
+    }
+
+    const adaptiveDim = chooseAdaptiveInputDim(srcWidth, srcHeight);
+    const nextWidth = this.fixedInputWidth ?? adaptiveDim;
+    const nextHeight = this.fixedInputHeight ?? adaptiveDim;
+    if (nextWidth !== this.inputWidth || nextHeight !== this.inputHeight) {
+      this.inputWidth = nextWidth;
+      this.inputHeight = nextHeight;
+      this.inputBuffer = new Float32Array(3 * this.inputWidth * this.inputHeight);
     }
 
     const ctx = this.ensureWorkCanvas();

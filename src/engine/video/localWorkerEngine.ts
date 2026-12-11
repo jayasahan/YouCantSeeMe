@@ -191,6 +191,9 @@ export class LocalWorkerEngine implements VideoAnonymizerEngine {
     config: AnonymizationConfig,
     onProgress: (progress: ProcessingProgress) => void,
   ): Promise<AnonymizationResult> {
+    if (this.activeProcessId) {
+      this.cancel();
+    }
     const id = this.nextId('process');
     this.activeProcessId = id;
     return this.sendRequest<AnonymizationResult>(
@@ -206,16 +209,30 @@ export class LocalWorkerEngine implements VideoAnonymizerEngine {
   }
 
   public cancel(): void {
-    if (!this.worker || !this.activeProcessId) {
-      return;
+    const hadActive = Boolean(this.activeProcessId) || this.pending.size > 0;
+    const worker = this.worker;
+
+    // Immediately reject any in-flight processing/preview promises so the UI recovers cleanly
+    if (hadActive) {
+      this.rejectAllPending(new ProcessingCancelledError('Video anonymization was canceled.'));
     }
-    const id = this.nextId('cancel');
-    const request: WorkerRequest = {
-      id,
-      type: 'CANCEL',
-      targetRequestId: this.activeProcessId,
-    };
-    this.worker.postMessage(request);
+
+    // Hard-terminate the worker to immediately kill any in-flight decode/encode/ONNX work
+    // and release all worker memory, then lazily respawn a clean worker on the next request.
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+      this.worker = null;
+    }
+
+    // Eagerly warm up a fresh worker in the background so calibration previews stay instant
+    if (!this.disposed) {
+      void this.init().catch(() => {
+        // Initialization errors will surface naturally if the user retries
+      });
+    }
   }
 
   public dispose(): void {
