@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --bg-canvas: #f5f5f0;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eaeae2;
+  --ink-primary: #111111;
+  --ink-secondary: #52524c;
+  --border-grid: #181816;
+  --border-hairline: rgba(17, 17, 17, 0.16);
+  --accent-signal: #e63329;
+  --accent-signal-hover: #c9261d;
+  --accent-signal-soft: rgba(230, 51, 41, 0.1);
+  --accent-ok: #12805c;
+  --accent-ok-soft: rgba(18, 128, 92, 0.12);
+  --accent-warn: #d97706;
+  --accent-warn-soft: rgba(217, 119, 6, 0.12);
+  --glass-bg: rgba(245, 245, 240, 0.8);
+  --glass-video-bg: rgba(17, 17, 19, 0.72);
+  --glass-border: rgba(17, 17, 17, 0.12);
+  --grid-line: rgba(17, 17, 17, 0.045);
+  --font-sans: 'Inter', 'Helvetica Neue', 'SF Pro Display', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'IBM Plex Mono', ui-monospace, monospace;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0a0a0b;
+  --bg-surface: #131315;
+  --bg-subtle: #1c1c20;
+  --ink-primary: #f5f5f0;
+  --ink-secondary: #9a9a92;
+  --border-grid: #2c2c30;
+  --border-structural-accent: #f5f5f0;
+  --border-hairline: rgba(245, 245, 240, 0.14);
+  --accent-signal: #ff453a;
+  --accent-signal-hover: #ff6259;
+  --accent-signal-soft: rgba(255, 69, 58, 0.14);
+  --accent-ok: #30d158;
+  --accent-ok-soft: rgba(48, 209, 88, 0.14);
+  --accent-warn: #ff9f0a;
+  --accent-warn-soft: rgba(255, 159, 10, 0.14);
+  --glass-bg: rgba(19, 19, 21, 0.78);
+  --glass-video-bg: rgba(10, 10, 11, 0.78);
+  --glass-border: rgba(245, 245, 240, 0.16);
+  --grid-line: rgba(245, 245, 240, 0.035);
+  color-scheme: dark;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+  }
+
+  ::selection {
+    background-color: var(--accent-signal);
+    color: #ffffff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-signal);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-pill {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.swiss-grid-bg {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.brutal-border {
+  border: 1px solid var(--border-grid);
+}
+
+/* Precision Swiss range scrubber */
+input[type="range"].ycsm-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].ycsm-range::-webkit-slider-runnable-track {
+  height: 3px;
+  background: var(--border-hairline);
+  border-radius: 9999px;
+}
+
+input[type="range"].ycsm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5.5px;
+  border-radius: 9999px;
+  background: var(--accent-signal);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"].ycsm-range:hover::-webkit-slider-thumb,
+input[type="range"].ycsm-range:active::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+input[type="range"].ycsm-range::-moz-range-track {
+  height: 3px;
+  background: var(--border-hairline);
+  border-radius: 9999px;
+}
+
+input[type="range"].ycsm-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--accent-signal);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}

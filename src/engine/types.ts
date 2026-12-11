@@ -1,0 +1,172 @@
+/**
+ * Shared domain contracts for You Can't See Me (YCSM).
+ * Designed with a clean engine abstraction seam so the local browser worker
+ * can later be swapped or paired with a cloud processing backend.
+ */
+
+export type PrivacyStrength = 'subtle' | 'balanced' | 'strict';
+export type MaskStyle = 'soft-blur' | 'frosted' | 'pixelate';
+export type InferenceBackend = 'webgpu' | 'wasm-threaded' | 'wasm-single';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+/** 5 YuNet facial landmarks: rightEye, leftEye, nose, rightMouth, leftMouth */
+export interface FaceLandmarks {
+  rightEye: Point2D;
+  leftEye: Point2D;
+  nose: Point2D;
+  rightMouth: Point2D;
+  leftMouth: Point2D;
+}
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FaceDetection {
+  box: BoundingBox;
+  score: number;
+  landmarks: FaceLandmarks;
+}
+
+/** Temporally smoothed, oriented elliptical mask region in video pixel coordinates. */
+export interface TrackedFaceMask {
+  trackId: number;
+  cx: number;
+  cy: number;
+  /** Semi-axis X (horizontal radius after padding) */
+  rx: number;
+  /** Semi-axis Y (vertical radius after padding) */
+  ry: number;
+  /** Roll angle in radians computed from eye landmarks */
+  angle: number;
+  /** Current detection confidence (0..1) */
+  score: number;
+  /** Visual opacity for smooth fade-out during coasting (0..1) */
+  opacity: number;
+  /** True when predicted via Kalman coasting without a direct frame detection */
+  isCoasted: boolean;
+  /** Smoothed axis-aligned bounding box */
+  box: BoundingBox;
+}
+
+export interface AnonymizationConfig {
+  privacyStrength: PrivacyStrength;
+  maskStyle: MaskStyle;
+  /** Enables lookahead temporal smoothing / coasting for zero-flicker coverage */
+  temporalSmoothing: boolean;
+  /** Enables sampled post-mask YuNet privacy verification pass */
+  privacyVerification: boolean;
+  /** Optional detection cadence: 1 = every frame (recommended), 2 = every 2nd frame */
+  detectEveryNFrames: 1 | 2;
+}
+
+export interface VideoMetadata {
+  fileName: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  displayWidth: number;
+  displayHeight: number;
+  rotation: 0 | 90 | 180 | 270;
+  fps: number;
+  estimatedFrameCount: number;
+  hasAudio: boolean;
+  videoCodec: string | null;
+  audioCodec: string | null;
+}
+
+export interface GuardrailIssue {
+  code: 'DURATION_EXCEEDED' | 'RESOLUTION_EXCEEDED' | 'SIZE_EXCEEDED' | 'UNSUPPORTED_FORMAT' | 'NO_VIDEO_TRACK';
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+export interface FlaggedTimestamp {
+  timestampSec: number;
+  reason: 'low-confidence' | 'coasted-track' | 'verification-residual';
+  facesCount: number;
+}
+
+export interface ProcessingProgress {
+  phase: 'loading-model' | 'demuxing' | 'processing' | 'finalizing';
+  /** 0..1 overall completion */
+  progress: number;
+  processedFrames: number;
+  estimatedTotalFrames: number;
+  currentFacesDetected: number;
+  activeMaskedTracks: number;
+  fps: number;
+  elapsedMs: number;
+  etaMs: number | null;
+  /** Optional downscaled preview frame bitmap for live UI feedback */
+  previewBitmap?: ImageBitmap;
+}
+
+export interface PrivacyReport {
+  totalFramesProcessed: number;
+  framesWithFaces: number;
+  maxSimultaneousFaces: number;
+  uniqueTracksCreated: number;
+  coastedFrameCount: number;
+  verificationSamplesChecked: number;
+  verificationPassRate: number; // 0..1
+  flaggedTimestamps: FlaggedTimestamp[];
+  processingTimeMs: number;
+  averageFps: number;
+  realtimeMultiplier: number;
+  backendUsed: InferenceBackend;
+  outputSizeBytes: number;
+  audioPreserved: boolean;
+}
+
+export interface AnonymizationResult {
+  outputBlob: Blob;
+  outputFileName: string;
+  report: PrivacyReport;
+}
+
+export interface FramePreviewResult {
+  bitmap: ImageBitmap;
+  detections: FaceDetection[];
+  masks: TrackedFaceMask[];
+  inferenceTimeMs: number;
+  backendUsed: InferenceBackend;
+}
+
+export interface EngineCapabilities {
+  webCodecsSupported: boolean;
+  webGpuSupported: boolean;
+  crossOriginIsolated: boolean;
+  offscreenCanvasSupported: boolean;
+  recommendedBackend: InferenceBackend;
+  unsupportedReason: string | null;
+}
+
+/**
+ * Abstract engine contract — implemented by LocalWorkerEngine today,
+ * and extensible to CloudApiEngine for future SaaS scale.
+ */
+export interface VideoAnonymizerEngine {
+  init(): Promise<InferenceBackend>;
+  inspectVideo(file: File): Promise<{ metadata: VideoMetadata; issues: GuardrailIssue[] }>;
+  previewFrame(
+    frameSource: ImageBitmap,
+    config: AnonymizationConfig,
+  ): Promise<FramePreviewResult>;
+  processVideo(
+    file: File,
+    config: AnonymizationConfig,
+    onProgress: (progress: ProcessingProgress) => void,
+  ): Promise<AnonymizationResult>;
+  cancel(): void;
+  dispose(): void;
+}

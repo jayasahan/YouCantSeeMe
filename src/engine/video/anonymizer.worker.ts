@@ -1,0 +1,846 @@
+import {
+  BlobSource,
+  BufferTarget,
+  Conversion,
+  ConversionCanceledError,
+  Input,
+  MP4,
+  Mp4OutputFormat,
+  Output,
+  QTFF,
+  Quality,
+  WEBM,
+  type ConversionOptions,
+  type VideoSample,
+} from 'mediabunny';
+import { PRIVACY_PRESETS } from '../constants';
+import { YuNetDetector } from '../detection';
+import { FaceMaskRenderer } from '../masking/faceMaskRenderer';
+import { PrivacyMetricsCollector } from '../privacy/privacyVerifier';
+import { FaceTracker, detectionToMask } from '../tracking';
+import type {
+  AnonymizationConfig,
+  FaceDetection,
+  GuardrailIssue,
+  InferenceBackend,
+  ProcessingProgress,
+  VideoMetadata,
+} from '../types';
+import {
+  buildOutputFileName,
+  normalizeEvenDimension,
+  validateVideoGuardrails,
+} from './guardrails';
+import type { WorkerRequest, WorkerResponse } from './workerProtocol';
+
+const workerScope = self as unknown as DedicatedWorkerGlobalScope;
+
+const detector = new YuNetDetector();
+const renderer = new FaceMaskRenderer();
+
+let initPromise: Promise<InferenceBackend> | null = null;
+let initializedBackend: InferenceBackend | null = null;
+
+let activeConversion: Conversion | null = null;
+let activeProcessRequestId: string | null = null;
+let cancelRequested = false;
+
+let previewSourceCanvas: OffscreenCanvas | null = null;
+let previewSourceCtx: OffscreenCanvasRenderingContext2D | null = null;
+let previewOutputCanvas: OffscreenCanvas | null = null;
+let previewOutputCtx: OffscreenCanvasRenderingContext2D | null = null;
+
+function postResponse(message: WorkerResponse, transfer?: Transferable[]): void {
+  if (transfer && transfer.length > 0) {
+    workerScope.postMessage(message, transfer);
+  } else {
+    workerScope.postMessage(message);
+  }
+}
+
+async function ensureDetectorReady(): Promise<InferenceBackend> {
+  if (initializedBackend) {
+    return initializedBackend;
+  }
+  if (!initPromise) {
+    initPromise = detector
+      .init()
+      .then((backend) => {
+        initializedBackend = backend;
+        return backend;
+      })
+      .catch((error) => {
+        initPromise = null;
+        throw error;
+      });
+  }
+  return initPromise;
+}
+
+function ensurePreviewCanvases(width: number, height: number): {
+  srcCanvas: OffscreenCanvas;
+  srcCtx: OffscreenCanvasRenderingContext2D;
+  outCanvas: OffscreenCanvas;
+  outCtx: OffscreenCanvasRenderingContext2D;
+} {
+  if (!previewSourceCanvas || previewSourceCanvas.width !== width || previewSourceCanvas.height !== height) {
+    previewSourceCanvas = new OffscreenCanvas(width, height);
+    previewSourceCtx = previewSourceCanvas.getContext('2d');
+  }
+  if (!previewOutputCanvas || previewOutputCanvas.width !== width || previewOutputCanvas.height !== height) {
+    previewOutputCanvas = new OffscreenCanvas(width, height);
+    previewOutputCtx = previewOutputCanvas.getContext('2d');
+  }
+  if (!previewSourceCtx || !previewOutputCtx) {
+    throw new Error('Failed to create 2D OffscreenCanvas contexts for frame preview.');
+  }
+  return {
+    srcCanvas: previewSourceCanvas,
+    srcCtx: previewSourceCtx,
+    outCanvas: previewOutputCanvas,
+    outCtx: previewOutputCtx,
+  };
+}
+
+function normalizeRotation(rotation: number): 0 | 90 | 180 | 270 {
+  if (rotation === 90 || rotation === 180 || rotation === 270) {
+    return rotation;
+  }
+  return 0;
+}
+
+async function handleInspectVideo(
+  id: string,
+  file: File,
+): Promise<void> {
+  const input = new Input({
+    formats: [MP4, QTFF, WEBM],
+    source: new BlobSource(file),
+  });
+
+  try {
+    const readable = await input.canRead();
+    if (!readable) {
+      const emptyMeta: VideoMetadata = {
+        fileName: file.name,
+        fileSizeBytes: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        displayWidth: 0,
+        displayHeight: 0,
+        rotation: 0,
+        fps: 0,
+        estimatedFrameCount: 0,
+        hasAudio: false,
+        videoCodec: null,
+        audioCodec: null,
+      };
+      const issues: GuardrailIssue[] = [
+        {
+          code: 'UNSUPPORTED_FORMAT',
+          severity: 'error',
+          message: 'Unsupported or unreadable video container. Please use MP4, MOV, or WebM.',
+        },
+      ];
+      postResponse({
+        id,
+        type: 'RESULT',
+        operation: 'INSPECT_VIDEO',
+        metadata: emptyMeta,
+        issues,
+      });
+      return;
+    }
+
+    const [videoTrack, audioTrack] = await Promise.all([
+      input.getPrimaryVideoTrack(),
+      input.getPrimaryAudioTrack(),
+    ]);
+
+    if (!videoTrack) {
+      const emptyMeta: VideoMetadata = {
+        fileName: file.name,
+        fileSizeBytes: file.size,
+        mimeType: file.type || (await input.getMimeType().catch(() => 'video/mp4')),
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        displayWidth: 0,
+        displayHeight: 0,
+        rotation: 0,
+        fps: 0,
+        estimatedFrameCount: 0,
+        hasAudio: audioTrack !== null,
+        videoCodec: null,
+        audioCodec: audioTrack ? await audioTrack.getCodec() : null,
+      };
+      const issues: GuardrailIssue[] = [
+        {
+          code: 'NO_VIDEO_TRACK',
+          severity: 'error',
+          message: 'No video track was found in this media file.',
+        },
+      ];
+      postResponse({
+        id,
+        type: 'RESULT',
+        operation: 'INSPECT_VIDEO',
+        metadata: emptyMeta,
+        issues,
+      });
+      return;
+    }
+
+    const [
+      codedWidth,
+      codedHeight,
+      displayWidth,
+      displayHeight,
+      rotationRaw,
+      videoCodec,
+      canDecodeVideoTrack,
+      durationSec,
+      packetStats,
+      audioCodec,
+      detectedMime,
+    ] = await Promise.all([
+      videoTrack.getCodedWidth(),
+      videoTrack.getCodedHeight(),
+      videoTrack.getDisplayWidth(),
+      videoTrack.getDisplayHeight(),
+      videoTrack.getRotation(),
+      videoTrack.getCodec(),
+      videoTrack.canDecode(),
+      input
+        .computeDuration()
+        .catch(() => videoTrack.computeDuration().catch(() => 0)),
+      videoTrack
+        .computePacketStats(180)
+        .catch(() => ({ packetCount: 0, averagePacketRate: 30, averageBitrate: 0 })),
+      audioTrack ? audioTrack.getCodec() : Promise.resolve(null),
+      file.type
+        ? Promise.resolve(file.type)
+        : input.getMimeType().catch(() => 'video/mp4'),
+    ]);
+
+    const fps =
+      Number.isFinite(packetStats.averagePacketRate) &&
+      packetStats.averagePacketRate > 0 &&
+      packetStats.averagePacketRate <= 240
+        ? Number(packetStats.averagePacketRate.toFixed(2))
+        : 30;
+
+    const estimatedFrameCount = Math.max(
+      packetStats.packetCount,
+      Math.max(1, Math.round(durationSec * fps)),
+    );
+
+    const metadata: VideoMetadata = {
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      mimeType: detectedMime,
+      durationSec: Number(durationSec.toFixed(3)),
+      width: codedWidth,
+      height: codedHeight,
+      displayWidth,
+      displayHeight,
+      rotation: normalizeRotation(rotationRaw),
+      fps,
+      estimatedFrameCount,
+      hasAudio: audioTrack !== null,
+      videoCodec,
+      audioCodec,
+    };
+
+    const issues = validateVideoGuardrails(metadata);
+    if (!canDecodeVideoTrack) {
+      issues.push({
+        code: 'UNSUPPORTED_FORMAT',
+        severity: 'error',
+        message: `Your browser cannot decode this video codec (${videoCodec ?? 'unknown'}) locally via WebCodecs.`,
+      });
+    }
+
+    postResponse({
+      id,
+      type: 'RESULT',
+      operation: 'INSPECT_VIDEO',
+      metadata,
+      issues,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Failed to inspect video metadata.';
+    postResponse({
+      id,
+      type: 'ERROR',
+      code: 'UNSUPPORTED_FORMAT',
+      message,
+    });
+  } finally {
+    input.dispose();
+  }
+}
+
+async function handlePreviewFrame(
+  id: string,
+  frameBitmap: ImageBitmap,
+  config: AnonymizationConfig,
+): Promise<void> {
+  try {
+    const backendUsed = await ensureDetectorReady();
+    const width = frameBitmap.width;
+    const height = frameBitmap.height;
+    const { srcCanvas, srcCtx, outCanvas, outCtx } = ensurePreviewCanvases(width, height);
+
+    srcCtx.clearRect(0, 0, width, height);
+    srcCtx.drawImage(frameBitmap, 0, 0, width, height);
+
+    const preset = PRIVACY_PRESETS[config.privacyStrength];
+    const startMs = performance.now();
+    const detections = await detector.detectFromCanvas(
+      srcCanvas,
+      width,
+      height,
+      preset.scoreThreshold,
+    );
+    const inferenceTimeMs = performance.now() - startMs;
+
+    const masks = detections.map((det, index) =>
+      detectionToMask(det, preset, index + 1),
+    );
+
+    outCtx.clearRect(0, 0, width, height);
+    outCtx.drawImage(srcCanvas, 0, 0);
+    renderer.applyMasks(outCtx, srcCanvas, masks, config, width, height);
+
+    const outBitmap = outCanvas.transferToImageBitmap();
+    postResponse(
+      {
+        id,
+        type: 'RESULT',
+        operation: 'PREVIEW_FRAME',
+        result: {
+          bitmap: outBitmap,
+          detections,
+          masks,
+          inferenceTimeMs: Number(inferenceTimeMs.toFixed(2)),
+          backendUsed,
+        },
+      },
+      [outBitmap],
+    );
+  } finally {
+    frameBitmap.close();
+  }
+}
+
+async function initializeConversionWithFallbacks(
+  input: Input,
+  hasAudio: boolean,
+  videoConfig: ConversionOptions['video'],
+): Promise<{ conversion: Conversion; target: BufferTarget; audioPreserved: boolean }> {
+  const attempts: Array<{
+    audio: ConversionOptions['audio'];
+    video: ConversionOptions['video'];
+  }> = [
+    { audio: hasAudio ? {} : { discard: true }, video: videoConfig },
+  ];
+
+  if (hasAudio) {
+    attempts.push({
+      audio: { codec: 'aac', forceTranscode: true },
+      video: videoConfig,
+    });
+    attempts.push({
+      audio: { discard: true },
+      video: videoConfig,
+    });
+  }
+
+  // Fallback without pinning 'avc' if hardware/browser only supports another MP4 video codec
+  if (videoConfig && !Array.isArray(videoConfig) && typeof videoConfig === 'object') {
+    const { codec: _omittedCodec, ...relaxedVideo } = videoConfig;
+    attempts.push({
+      audio: hasAudio ? {} : { discard: true },
+      video: relaxedVideo,
+    });
+    if (hasAudio) {
+      attempts.push({
+        audio: { discard: true },
+        video: relaxedVideo,
+      });
+    }
+  }
+
+  let lastReason = 'Unable to configure a valid WebCodecs MP4 conversion pipeline.';
+
+  for (const attempt of attempts) {
+    const target = new BufferTarget();
+    const output = new Output({
+      format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
+      target,
+    });
+
+    const conversion = await Conversion.init({
+      input,
+      output,
+      tracks: 'primary',
+      showWarnings: false,
+      video: attempt.video,
+      audio: attempt.audio,
+    });
+
+    if (conversion.isValid) {
+      const hasOutputVideo = conversion.utilizedTracks.some((t) => t.isVideoTrack());
+      if (hasOutputVideo) {
+        const audioPreserved = conversion.utilizedTracks.some((t) => t.isAudioTrack());
+        return { conversion, target, audioPreserved };
+      }
+    }
+
+    if (conversion.discardedTracks.length > 0) {
+      lastReason = conversion.discardedTracks
+        .map((d) => `${d.track.type}: ${d.reason}`)
+        .join(', ');
+    }
+  }
+
+  throw new Error(`Could not initialize local MP4 encoder (${lastReason}).`);
+}
+
+async function handleProcessVideo(
+  id: string,
+  file: File,
+  config: AnonymizationConfig,
+): Promise<void> {
+  const overallStartMs = performance.now();
+  activeProcessRequestId = id;
+  cancelRequested = false;
+
+  const emitProgress = (progress: ProcessingProgress): void => {
+    const transfer: Transferable[] = progress.previewBitmap
+      ? [progress.previewBitmap]
+      : [];
+    postResponse(
+      {
+        id,
+        type: 'PROGRESS',
+        progress,
+      },
+      transfer,
+    );
+  };
+
+  let input: Input | null = null;
+
+  try {
+    if (!initializedBackend) {
+      emitProgress({
+        phase: 'loading-model',
+        progress: 0.02,
+        processedFrames: 0,
+        estimatedTotalFrames: 0,
+        currentFacesDetected: 0,
+        activeMaskedTracks: 0,
+        fps: 0,
+        elapsedMs: 0,
+        etaMs: null,
+      });
+    }
+
+    const backendUsed = await ensureDetectorReady();
+
+    if (cancelRequested) {
+      postResponse({
+        id,
+        type: 'ERROR',
+        code: 'CANCELLED',
+        message: 'Processing canceled before start.',
+      });
+      return;
+    }
+
+    emitProgress({
+      phase: 'demuxing',
+      progress: 0.05,
+      processedFrames: 0,
+      estimatedTotalFrames: 0,
+      currentFacesDetected: 0,
+      activeMaskedTracks: 0,
+      fps: 0,
+      elapsedMs: Math.round(performance.now() - overallStartMs),
+      etaMs: null,
+    });
+
+    input = new Input({
+      formats: [MP4, QTFF, WEBM],
+      source: new BlobSource(file),
+    });
+
+    const videoTrack = await input.getPrimaryVideoTrack();
+    if (!videoTrack) {
+      throw new Error('No decodable video track found in input file.');
+    }
+
+    const [displayW, displayH, durationSec, packetStats, audioTrack] = await Promise.all([
+      videoTrack.getDisplayWidth(),
+      videoTrack.getDisplayHeight(),
+      input.computeDuration().catch(() => videoTrack.computeDuration().catch(() => 0)),
+      videoTrack
+        .computePacketStats(180)
+        .catch(() => ({ packetCount: 0, averagePacketRate: 30, averageBitrate: 0 })),
+      input.getPrimaryAudioTrack(),
+    ]);
+
+    const evenDisplayW = normalizeEvenDimension(displayW);
+    const evenDisplayH = normalizeEvenDimension(displayH);
+    const estimatedFps =
+      Number.isFinite(packetStats.averagePacketRate) &&
+      packetStats.averagePacketRate > 0 &&
+      packetStats.averagePacketRate <= 240
+        ? packetStats.averagePacketRate
+        : 30;
+    const estimatedTotalFrames = Math.max(
+      1,
+      Math.max(packetStats.packetCount, Math.round(durationSec * estimatedFps)),
+    );
+
+    const sourceCanvas = new OffscreenCanvas(evenDisplayW, evenDisplayH);
+    const sourceCtx = sourceCanvas.getContext('2d');
+    const outputCanvas = new OffscreenCanvas(evenDisplayW, evenDisplayH);
+    const outputCtx = outputCanvas.getContext('2d');
+
+    if (!sourceCtx || !outputCtx) {
+      throw new Error('Failed to initialize OffscreenCanvas 2D contexts for video processing.');
+    }
+
+    const previewWidth = Math.min(320, evenDisplayW);
+    const previewHeight = Math.max(
+      2,
+      Math.round((previewWidth / evenDisplayW) * evenDisplayH),
+    );
+    const livePreviewCanvas = new OffscreenCanvas(previewWidth, previewHeight);
+    const livePreviewCtx = livePreviewCanvas.getContext('2d');
+
+    const preset = PRIVACY_PRESETS[config.privacyStrength];
+    const tracker = new FaceTracker(preset, config.temporalSmoothing);
+    const metrics = new PrivacyMetricsCollector();
+
+    let processedFrames = 0;
+    let framesWithFacesCounter = 0;
+    let prevTimestampSec: number | null = null;
+    let lastProgressSentMs = 0;
+    let lastPreviewSentMs = 0;
+    let mediabunnyProgress = 0;
+
+    const processingStartMs = performance.now();
+
+    const processSample = async (sample: VideoSample): Promise<OffscreenCanvas> => {
+      if (cancelRequested) {
+        throw new ConversionCanceledError('Processing canceled by user.');
+      }
+
+      // Draw upright, properly scaled frame onto reusable sourceCanvas
+      sourceCtx.clearRect(0, 0, evenDisplayW, evenDisplayH);
+      sample.draw(sourceCtx, 0, 0, evenDisplayW, evenDisplayH);
+
+      const sampleTimestamp = Number.isFinite(sample.timestamp) ? sample.timestamp : 0;
+      const nominalFrameSec = 1 / estimatedFps;
+      const deltaSec =
+        prevTimestampSec !== null
+          ? sampleTimestamp - prevTimestampSec
+          : sample.duration > 0 && Number.isFinite(sample.duration)
+            ? sample.duration
+            : nominalFrameSec;
+      const dtFrames =
+        Number.isFinite(deltaSec) && deltaSec > 0
+          ? Math.max(0.25, Math.min(4, deltaSec / nominalFrameSec))
+          : 1;
+      prevTimestampSec = sampleTimestamp;
+
+      const shouldDetect =
+        processedFrames === 0 ||
+        config.detectEveryNFrames === 1 ||
+        processedFrames % config.detectEveryNFrames === 0;
+
+      let detections: FaceDetection[] = [];
+      if (shouldDetect) {
+        detections = await detector.detectFromCanvas(
+          sourceCanvas,
+          evenDisplayW,
+          evenDisplayH,
+          preset.scoreThreshold,
+        );
+      }
+
+      const tracked = tracker.update(detections, evenDisplayW, evenDisplayH, dtFrames);
+
+      // Copy original frame to outputCanvas and composite masks
+      outputCtx.clearRect(0, 0, evenDisplayW, evenDisplayH);
+      outputCtx.drawImage(sourceCanvas, 0, 0);
+      renderer.applyMasks(
+        outputCtx,
+        sourceCanvas,
+        tracked.masks,
+        config,
+        evenDisplayW,
+        evenDisplayH,
+      );
+
+      // Sampled post-mask privacy verification pass (~every 15th frame containing faces)
+      if (config.privacyVerification && tracked.masks.length > 0) {
+        framesWithFacesCounter += 1;
+        if (framesWithFacesCounter === 1 || framesWithFacesCounter % 15 === 0) {
+          const verifyThreshold = Math.max(0.7, preset.scoreThreshold + 0.15);
+          const residual = await detector.detectFromCanvas(
+            outputCanvas,
+            evenDisplayW,
+            evenDisplayH,
+            verifyThreshold,
+          );
+          metrics.recordVerificationCheck(sampleTimestamp, residual.length);
+        }
+      }
+
+      metrics.recordFrame(
+        sampleTimestamp,
+        shouldDetect ? detections.length : tracked.masks.length,
+        tracked.masks,
+        shouldDetect ? tracked.coastedCount : 0,
+        shouldDetect ? tracked.lowConfidenceCount : 0,
+      );
+
+      processedFrames += 1;
+
+      const nowMs = performance.now();
+      const shouldEmitProgress =
+        processedFrames === 1 || nowMs - lastProgressSentMs >= 120;
+
+      if (shouldEmitProgress) {
+        lastProgressSentMs = nowMs;
+        const elapsedMs = Math.max(1, nowMs - processingStartMs);
+        const currentFps = processedFrames / (elapsedMs / 1000);
+        const frameRatio = Math.min(0.96, processedFrames / estimatedTotalFrames);
+        const normalizedProgress = Math.max(
+          0.06,
+          Math.min(0.96, Math.max(frameRatio, mediabunnyProgress * 0.94 + 0.05)),
+        );
+        const remainingFrames = Math.max(0, estimatedTotalFrames - processedFrames);
+        const etaMs =
+          currentFps > 0.1
+            ? Math.round((remainingFrames / currentFps) * 1000)
+            : null;
+
+        let previewBitmap: ImageBitmap | undefined;
+        if (
+          livePreviewCtx &&
+          (processedFrames === 1 || nowMs - lastPreviewSentMs >= 350)
+        ) {
+          lastPreviewSentMs = nowMs;
+          livePreviewCtx.drawImage(
+            outputCanvas,
+            0,
+            0,
+            evenDisplayW,
+            evenDisplayH,
+            0,
+            0,
+            previewWidth,
+            previewHeight,
+          );
+          previewBitmap = livePreviewCanvas.transferToImageBitmap();
+        }
+
+        emitProgress({
+          phase: 'processing',
+          progress: normalizedProgress,
+          processedFrames,
+          estimatedTotalFrames,
+          currentFacesDetected: shouldDetect ? detections.length : tracked.masks.length,
+          activeMaskedTracks: tracked.masks.length,
+          fps: Number(currentFps.toFixed(1)),
+          elapsedMs: Math.round(nowMs - overallStartMs),
+          etaMs,
+          previewBitmap,
+        });
+      }
+
+      return outputCanvas;
+    };
+
+    const { conversion, target, audioPreserved } =
+      await initializeConversionWithFallbacks(input, audioTrack !== null, {
+        allowTransformationMetadata: false,
+        width: evenDisplayW,
+        height: evenDisplayH,
+        fit: 'fill',
+        codec: 'avc',
+        quality: new Quality('high'),
+        forceTranscode: true,
+        process: processSample,
+      });
+
+    activeConversion = conversion;
+    conversion.onProgress = (progressValue) => {
+      mediabunnyProgress = progressValue;
+    };
+
+    await conversion.execute();
+
+    emitProgress({
+      phase: 'finalizing',
+      progress: 0.98,
+      processedFrames,
+      estimatedTotalFrames: Math.max(estimatedTotalFrames, processedFrames),
+      currentFacesDetected: 0,
+      activeMaskedTracks: 0,
+      fps: Number(
+        (processedFrames / Math.max(0.001, (performance.now() - processingStartMs) / 1000)).toFixed(1),
+      ),
+      elapsedMs: Math.round(performance.now() - overallStartMs),
+      etaMs: 0,
+    });
+
+    const outputBuffer = target.buffer;
+    if (!outputBuffer || outputBuffer.byteLength === 0) {
+      throw new Error('MP4 muxing finished with an empty output buffer.');
+    }
+
+    const totalProcessingMs = performance.now() - overallStartMs;
+    const report = metrics.buildReport({
+      uniqueTracksCreated: tracker.getTotalUniqueTracks(),
+      processingTimeMs: totalProcessingMs,
+      videoDurationSec: durationSec,
+      backendUsed,
+      outputSizeBytes: outputBuffer.byteLength,
+      audioPreserved,
+    });
+
+    postResponse(
+      {
+        id,
+        type: 'RESULT',
+        operation: 'PROCESS_VIDEO',
+        outputBuffer,
+        outputFileName: buildOutputFileName(file.name),
+        report,
+      },
+      [outputBuffer],
+    );
+  } catch (error) {
+    if (error instanceof ConversionCanceledError || cancelRequested) {
+      postResponse({
+        id,
+        type: 'ERROR',
+        code: 'CANCELLED',
+        message: 'Video anonymization was canceled.',
+      });
+    } else {
+      const message =
+        error instanceof Error ? error.message : 'Video anonymization failed.';
+      postResponse({
+        id,
+        type: 'ERROR',
+        code: 'PROCESSING_ERROR',
+        message,
+      });
+    }
+  } finally {
+    activeConversion = null;
+    activeProcessRequestId = null;
+    cancelRequested = false;
+    input?.dispose();
+  }
+}
+
+async function handleCancel(id: string): Promise<void> {
+  cancelRequested = true;
+  if (activeConversion) {
+    try {
+      await activeConversion.cancel();
+    } catch {
+      // Ignore cancellation race if already finished
+    }
+  }
+  postResponse({
+    id,
+    type: 'RESULT',
+    operation: 'CANCEL',
+  });
+}
+
+workerScope.onmessage = (event: MessageEvent<WorkerRequest>): void => {
+  const req = event.data;
+
+  switch (req.type) {
+    case 'INIT': {
+      void ensureDetectorReady()
+        .then((backend) => {
+          postResponse({
+            id: req.id,
+            type: 'RESULT',
+            operation: 'INIT',
+            backend,
+          });
+        })
+        .catch((error: unknown) => {
+          postResponse({
+            id: req.id,
+            type: 'ERROR',
+            code: 'PROCESSING_ERROR',
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Failed to initialize YuNet ONNX detector.',
+          });
+        });
+      break;
+    }
+
+    case 'INSPECT_VIDEO': {
+      void handleInspectVideo(req.id, req.file);
+      break;
+    }
+
+    case 'PREVIEW_FRAME': {
+      void handlePreviewFrame(req.id, req.frameBitmap, req.config).catch(
+        (error: unknown) => {
+          postResponse({
+            id: req.id,
+            type: 'ERROR',
+            code: 'PROCESSING_ERROR',
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Failed to generate anonymized frame preview.',
+          });
+        },
+      );
+      break;
+    }
+
+    case 'PROCESS_VIDEO': {
+      if (activeProcessRequestId !== null) {
+        postResponse({
+          id: req.id,
+          type: 'ERROR',
+          code: 'PROCESSING_ERROR',
+          message: 'Another video processing job is already running.',
+        });
+        break;
+      }
+      void handleProcessVideo(req.id, req.file, req.config);
+      break;
+    }
+
+    case 'CANCEL': {
+      void handleCancel(req.id);
+      break;
+    }
+  }
+};

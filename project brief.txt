@@ -1,0 +1,159 @@
+# You Can't See Me (YCSM)
+
+**Intelligent Video Anonymization for Responsible Content Creation**
+
+*Project Brief | Student Project & Potential SaaS Product | Version 1.0*
+
+## 1. Project overview
+
+You Can't See Me (YCSM) is a lightweight, AI-powered web application that automatically detects, tracks and anonymizes human faces in videos while minimizing the impact on visual quality.
+
+The application enables content creators to protect the privacy of individuals who unintentionally appear in their footage, without requiring advanced video editing skills, expensive software or powerful hardware.
+
+**Core philosophy:** People are not unpaid actors in someone else's content.
+
+## 2. Problem statement
+
+The rapid growth of vlogging, street photography, livestreaming and short-form video content has increased the exposure of individuals who have not necessarily consented to being filmed or published online.
+
+Existing privacy-protection workflows can involve:
+
+- Time-consuming manual face blurring.
+- Expensive video editing software.
+- Distracting or excessive visual masking.
+- Computationally demanding AI solutions.
+- Privacy concerns associated with uploading sensitive footage.
+
+YCSM aims to reduce these barriers through an accessible, automated solution.
+
+## 3. Project objectives
+
+- Develop an ultra-lightweight facial anonymization pipeline.
+- Automatically detect and obscure faces throughout a video.
+- Preserve the aesthetic quality of the original footage.
+- Minimize processing time and computational requirements.
+- Provide a simple, freely accessible web interface.
+- Establish a foundation for a scalable SaaS product.
+
+## 4. Proposed solution
+
+Users select a finalized video, configure their privacy preferences and initiate processing. The application detects faces, applies temporally consistent facial masking and generates a downloadable privacy-protected video.
+
+The system prioritizes privacy protection while minimizing unnecessary visual changes.
+
+## 5. Target audience
+
+**Primary users**
+- YouTubers and vloggers.
+- TikTok and Instagram content creators.
+- Travel and street videographers.
+- Independent filmmakers.
+
+**Potential future users**
+- Journalists and documentary producers.
+- Educational institutions.
+- Businesses handling sensitive video footage.
+- Organizations publishing public-event recordings.
+
+## 6. Minimum viable product (MVP)
+
+The initial release will include:
+
+- Drag-and-drop video selection.
+- MP4 input and output.
+- Automatic multi-face detection.
+- Adaptive facial blurring.
+- Smooth masking across consecutive frames.
+- Adjustable privacy strength with a conservative default.
+- Processing progress indicator.
+- Video preview and download.
+- Original audio preservation.
+- No mandatory registration.
+- No watermark.
+
+Initial processing limits will be 60-second videos, up to 1080p and 50 MB, subject to performance testing.
+
+## 7. Technical approach
+
+The application will combine lightweight pretrained machine learning models with conventional computer vision and video-processing techniques.
+
+**Processing pipeline:**
+
+Video input → Frame decoding → Face detection → Temporal tracking → Adaptive masking → Privacy verification → Video encoding → Download.
+
+The initial implementation will use pretrained models rather than training a custom neural network.
+
+## 8. Technology stack
+
+| Component | Proposed technology |
+|---|---|
+| Prototype language | Python |
+| Face detection | YuNet |
+| Computer vision | OpenCV |
+| Video processing | FFmpeg |
+| Tracking | IoU and Kalman filtering |
+| Browser inference | ONNX Runtime Web |
+| Frontend | HTML, CSS, JavaScript |
+| Browser video processing | WebCodecs |
+| Free hosting | GitHub Pages or Cloudflare Pages |
+| Version control | GitHub |
+
+## 9. Deployment strategy
+
+The first public version will use free static website hosting with client-side processing wherever practical.
+
+This eliminates the need for dedicated processing servers, reduces operating costs and prevents unnecessary transmission of private video footage.
+
+A cloud-processing backend may be introduced later to support longer videos, larger files and users with less powerful devices.
+
+A custom domain will be purchased only after demonstrating sufficient user interest.
+
+## 10. Unique value proposition
+
+YCSM will differentiate itself through the combination of:
+
+- Privacy-first product philosophy.
+- Lightweight machine learning architecture.
+- Minimalist user experience.
+- Aesthetically consistent facial masking.
+- Low operating costs.
+- Accessibility to independent content creators.
+
+The product does not aim to replace professional video editors. Instead, it acts as a dedicated privacy-protection step immediately before publishing.
+
+## 11. Privacy and ethical principles
+
+- No facial identity database.
+- No use of user footage for model training.
+- No unnecessary retention of videos.
+- No sale of personal information.
+- Explicit user control over processing.
+- Clear disclosure of anonymization limitations.
+- Manual review before publishing.
+
+Facial blurring reduces identification risk but does not guarantee complete anonymity.
+
+## 12. Success criteria
+
+The project will be evaluated using:
+
+- Face detection recall.
+- Percentage of missed or insufficiently masked faces.
+- Processing speed.
+- Memory consumption.
+- Model size.
+- Temporal consistency of masking.
+- Output video quality.
+- User satisfaction and task completion rate.
+
+## 13. Future development
+
+Potential extensions include longer video support, 4K processing, consenting-person exemptions, batch processing, license plate anonymization, desktop applications, cloud processing and developer API access.
+
+## 14. Expected outcome
+
+A functional, publicly accessible machine learning application that demonstrates efficient video processing, responsible AI development and practical privacy protection.
+
+The project will initially serve as a student portfolio and research project, with the potential to evolve into a commercially sustainable SaaS platform.
+
+**You Can't See Me — Your content. Their privacy.**

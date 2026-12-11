@@ -1,0 +1,521 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { AlertCircle, RefreshCw, X } from 'lucide-react';
+import { LocalWorkerEngine } from '@/engine/video/localWorkerEngine';
+import { detectEngineCapabilities } from '@/engine/capabilities';
+import { generateSampleVideo } from '@/engine/sampleGenerator';
+import { DEFAULT_ANONYMIZATION_CONFIG } from '@/engine/constants';
+import type {
+  AnonymizationConfig,
+  AnonymizationResult,
+  FramePreviewResult,
+  GuardrailIssue,
+  InferenceBackend,
+  ProcessingProgress,
+  VideoAnonymizerEngine,
+  VideoMetadata,
+} from '@/engine/types';
+import { HeaderBar, type ThemeMode } from '@/ui/components/HeaderBar';
+import { StepRail, type AppStage } from '@/ui/components/StepRail';
+import { DropZoneStage } from '@/ui/components/DropZoneStage';
+import { CalibrateStage } from '@/ui/components/CalibrateStage';
+import { ProcessingStage } from '@/ui/components/ProcessingStage';
+import { ReviewExportStage } from '@/ui/components/ReviewExportStage';
+import { PrivacyPromiseModal } from '@/ui/components/PrivacyPromiseModal';
+import { stageVariants } from '@/ui/motion';
+
+const THEME_STORAGE_KEY = 'ycsm-theme';
+
+const INITIAL_PROGRESS: ProcessingProgress = {
+  phase: 'loading-model',
+  progress: 0,
+  processedFrames: 0,
+  estimatedTotalFrames: 0,
+  currentFacesDetected: 0,
+  activeMaskedTracks: 0,
+  fps: 0,
+  elapsedMs: 0,
+  etaMs: null,
+};
+
+interface ErrorBannerState {
+  message: string;
+  retryAction?: () => void;
+  retryLabel?: string;
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage access errors in private contexts
+  }
+  return 'light';
+}
+
+function isCancellationError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  return (
+    error.name === 'AbortError' ||
+    msg.includes('cancel') ||
+    msg.includes('abort')
+  );
+}
+
+export function App() {
+  const capabilities = useMemo(() => detectEngineCapabilities(), []);
+  const engineRef = useRef<VideoAnonymizerEngine | null>(null);
+  const originalUrlRef = useRef<string | null>(null);
+  const outputUrlRef = useRef<string | null>(null);
+  const cancelledByUserRef = useRef(false);
+
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [stage, setStage] = useState<AppStage>('input');
+  const [backend, setBackend] = useState<InferenceBackend | null>(null);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+
+  const [isInputBusy, setIsInputBusy] = useState(false);
+  const [inputBusyLabel, setInputBusyLabel] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<ErrorBannerState | null>(null);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [originalVideoUrl, setOriginalVideoUrl] = useState<string | null>(null);
+  const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
+  const [issues, setIssues] = useState<GuardrailIssue[]>([]);
+  const [config, setConfig] = useState<AnonymizationConfig>(
+    DEFAULT_ANONYMIZATION_CONFIG,
+  );
+
+  const [progress, setProgress] = useState<ProcessingProgress>(INITIAL_PROGRESS);
+  const [result, setResult] = useState<AnonymizationResult | null>(null);
+  const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
+
+  const revokeOriginalUrl = useCallback(() => {
+    if (originalUrlRef.current) {
+      URL.revokeObjectURL(originalUrlRef.current);
+      originalUrlRef.current = null;
+    }
+    setOriginalVideoUrl(null);
+  }, []);
+
+  const revokeOutputUrl = useCallback(() => {
+    if (outputUrlRef.current) {
+      URL.revokeObjectURL(outputUrlRef.current);
+      outputUrlRef.current = null;
+    }
+    setOutputVideoUrl(null);
+  }, []);
+
+  // Sync theme token attribute & browser chrome theme-color
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#0A0A0B' : '#F5F5F0');
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
+
+  // Eagerly initialize LocalWorkerEngine on mount so YuNet warms up in background
+  useEffect(() => {
+    const engine = new LocalWorkerEngine();
+    engineRef.current = engine;
+    let active = true;
+
+    engine
+      .init()
+      .then((detectedBackend) => {
+        if (active) setBackend(detectedBackend);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorBanner({
+          message:
+            err instanceof Error
+              ? `Could not initialize local AI engine: ${err.message}`
+              : 'Could not initialize local AI engine.',
+        });
+      });
+
+    return () => {
+      active = false;
+      engine.dispose();
+      engineRef.current = null;
+      if (originalUrlRef.current) {
+        URL.revokeObjectURL(originalUrlRef.current);
+        originalUrlRef.current = null;
+      }
+      if (outputUrlRef.current) {
+        URL.revokeObjectURL(outputUrlRef.current);
+        outputUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
+
+  const handleResetToInput = useCallback(() => {
+    if (stage === 'processing') return;
+    setErrorBanner(null);
+    revokeOutputUrl();
+    revokeOriginalUrl();
+    setResult(null);
+    setSelectedFile(null);
+    setMetadata(null);
+    setIssues([]);
+    setProgress(INITIAL_PROGRESS);
+    setStage('input');
+  }, [stage, revokeOriginalUrl, revokeOutputUrl]);
+
+  const handleReconfigure = useCallback(() => {
+    if (stage === 'processing') return;
+    setErrorBanner(null);
+    revokeOutputUrl();
+    setResult(null);
+    setProgress(INITIAL_PROGRESS);
+    setStage('calibrate');
+  }, [stage, revokeOutputUrl]);
+
+  const handleSelectFile = useCallback(
+    async (file: File) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+
+      setErrorBanner(null);
+      setIsInputBusy(true);
+      setInputBusyLabel(`Inspecting "${file.name}" locally…`);
+
+      try {
+        const inspected = await engine.inspectVideo(file);
+        revokeOutputUrl();
+        revokeOriginalUrl();
+
+        const nextUrl = URL.createObjectURL(file);
+        originalUrlRef.current = nextUrl;
+
+        setSelectedFile(file);
+        setOriginalVideoUrl(nextUrl);
+        setMetadata(inspected.metadata);
+        setIssues(inspected.issues);
+        setResult(null);
+        setStage('calibrate');
+      } catch (err) {
+        setErrorBanner({
+          message:
+            err instanceof Error
+              ? `Failed to read video: ${err.message}`
+              : 'Could not inspect the selected video file.',
+          retryAction: () => {
+            void handleSelectFile(file);
+          },
+          retryLabel: 'Retry Inspect',
+        });
+      } finally {
+        setIsInputBusy(false);
+        setInputBusyLabel(null);
+      }
+    },
+    [revokeOriginalUrl, revokeOutputUrl],
+  );
+
+  const handleLoadSample = useCallback(async () => {
+    setErrorBanner(null);
+    setIsInputBusy(true);
+    setInputBusyLabel('Synthesizing local demo MP4 in browser…');
+
+    try {
+      const sampleFile = await generateSampleVideo();
+      await handleSelectFile(sampleFile);
+    } catch (err) {
+      setIsInputBusy(false);
+      setInputBusyLabel(null);
+      setErrorBanner({
+        message:
+          err instanceof Error
+            ? `Could not generate demo clip: ${err.message}`
+            : 'Could not generate local demo clip.',
+        retryAction: () => {
+          void handleLoadSample();
+        },
+        retryLabel: 'Retry Demo',
+      });
+    }
+  }, [handleSelectFile]);
+
+  const handlePreviewFrame = useCallback(
+    async (
+      bitmap: ImageBitmap,
+      previewConfig: AnonymizationConfig,
+    ): Promise<FramePreviewResult> => {
+      const engine = engineRef.current;
+      if (!engine) {
+        bitmap.close();
+        throw new Error('Local worker engine is not ready.');
+      }
+      const res = await engine.previewFrame(bitmap, previewConfig);
+      setBackend(res.backendUsed);
+      return res;
+    },
+    [],
+  );
+
+  const handleStartProcessing = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine || !selectedFile) return;
+
+    setErrorBanner(null);
+    revokeOutputUrl();
+    setResult(null);
+    cancelledByUserRef.current = false;
+    setProgress({
+      ...INITIAL_PROGRESS,
+      estimatedTotalFrames: metadata?.estimatedFrameCount ?? 0,
+    });
+    setStage('processing');
+
+    try {
+      const output = await engine.processVideo(
+        selectedFile,
+        config,
+        (nextProgress) => {
+          setProgress(nextProgress);
+        },
+      );
+
+      if (cancelledByUserRef.current) {
+        return;
+      }
+
+      const nextOutputUrl = URL.createObjectURL(output.outputBlob);
+      outputUrlRef.current = nextOutputUrl;
+      setBackend(output.report.backendUsed);
+      setResult(output);
+      setOutputVideoUrl(nextOutputUrl);
+      setStage('review');
+    } catch (err) {
+      if (cancelledByUserRef.current || isCancellationError(err)) {
+        setStage('calibrate');
+        return;
+      }
+      setStage('calibrate');
+      setErrorBanner({
+        message:
+          err instanceof Error
+            ? `Local processing error: ${err.message}`
+            : 'An unexpected error occurred during local video processing.',
+        retryAction: () => {
+          void handleStartProcessing();
+        },
+        retryLabel: 'Retry Processing',
+      });
+    }
+  }, [selectedFile, config, metadata, revokeOutputUrl]);
+
+  const handleCancelProcessing = useCallback(() => {
+    cancelledByUserRef.current = true;
+    engineRef.current?.cancel();
+    setStage('calibrate');
+  }, []);
+
+  const handleStepNavigation = useCallback(
+    (target: AppStage) => {
+      if (stage === 'processing') return;
+      if (target === 'input') {
+        handleResetToInput();
+      } else if (target === 'calibrate' && selectedFile && metadata) {
+        handleReconfigure();
+      }
+    },
+    [stage, selectedFile, metadata, handleResetToInput, handleReconfigure],
+  );
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="flex min-h-dvh flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+        <HeaderBar
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          backend={backend}
+          canResetHome={stage !== 'processing' && stage !== 'input'}
+          onResetHome={handleResetToInput}
+          onOpenPrivacyModal={() => setPrivacyModalOpen(true)}
+        />
+
+        <StepRail currentStage={stage} onSelectStage={handleStepNavigation} />
+
+        {/* Dismissible Brutalist Error Banner */}
+        <AnimatePresence>
+          {errorBanner && (
+            <motion.div
+              key="error-banner"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              role="alert"
+              className="mx-auto mt-4 w-full max-w-[1400px] px-4 sm:px-6 lg:px-8"
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-xs"
+                style={{
+                  borderColor: 'var(--accent-signal)',
+                  backgroundColor: 'var(--accent-signal-soft)',
+                }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertCircle
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: 'var(--accent-signal)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    {errorBanner.message}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {errorBanner.retryAction && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const action = errorBanner.retryAction;
+                        setErrorBanner(null);
+                        action?.();
+                      }}
+                      className="font-mono-tech inline-flex items-center gap-1 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10px] font-bold tracking-[0.06em] text-[var(--ink-primary)] uppercase hover:bg-[var(--bg-subtle)]"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      {errorBanner.retryLabel ?? 'Retry'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setErrorBanner(null)}
+                    aria-label="Dismiss error notification"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-black/10 hover:text-[var(--ink-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Main 4-Stage Workspace */}
+        <main className="flex-1">
+          <AnimatePresence mode="wait">
+            {stage === 'input' && (
+              <motion.div
+                key="stage-input"
+                variants={stageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+              >
+                <DropZoneStage
+                  capabilities={capabilities}
+                  isBusy={isInputBusy}
+                  busyLabel={inputBusyLabel}
+                  onSelectFile={(file) => {
+                    void handleSelectFile(file);
+                  }}
+                  onLoadSample={() => {
+                    void handleLoadSample();
+                  }}
+                />
+              </motion.div>
+            )}
+
+            {stage === 'calibrate' && originalVideoUrl && metadata && (
+              <motion.div
+                key="stage-calibrate"
+                variants={stageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+              >
+                <CalibrateStage
+                  videoUrl={originalVideoUrl}
+                  metadata={metadata}
+                  issues={issues}
+                  config={config}
+                  onChangeConfig={setConfig}
+                  onPreviewFrame={handlePreviewFrame}
+                  onStartProcessing={() => {
+                    void handleStartProcessing();
+                  }}
+                  onChangeVideo={handleResetToInput}
+                />
+              </motion.div>
+            )}
+
+            {stage === 'processing' && metadata && (
+              <motion.div
+                key="stage-processing"
+                variants={stageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+              >
+                <ProcessingStage
+                  fileName={metadata.fileName}
+                  progress={progress}
+                  onCancel={handleCancelProcessing}
+                />
+              </motion.div>
+            )}
+
+            {stage === 'review' &&
+              originalVideoUrl &&
+              outputVideoUrl &&
+              metadata &&
+              result && (
+                <motion.div
+                  key="stage-review"
+                  variants={stageVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                >
+                  <ReviewExportStage
+                    originalUrl={originalVideoUrl}
+                    outputUrl={outputVideoUrl}
+                    metadata={metadata}
+                    result={result}
+                    onReconfigure={handleReconfigure}
+                    onProcessAnother={handleResetToInput}
+                  />
+                </motion.div>
+              )}
+          </AnimatePresence>
+        </main>
+
+        {/* Architectural Footer */}
+        <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:px-8">
+            <span className="font-mono-tech text-[10px] tracking-[0.1em] text-[var(--ink-secondary)] uppercase">
+              YCSM. — YOUR CONTENT. THEIR PRIVACY.
+            </span>
+            <span className="font-mono-tech text-[10px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase">
+              FREE · NO ACCOUNT · NO WATERMARK · 100% BROWSER-LOCAL
+            </span>
+          </div>
+        </footer>
+
+        <PrivacyPromiseModal
+          open={privacyModalOpen}
+          onClose={() => setPrivacyModalOpen(false)}
+        />
+      </div>
+    </MotionConfig>
+  );
+}
+
+export default App;
