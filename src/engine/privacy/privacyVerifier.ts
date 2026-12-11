@@ -21,7 +21,7 @@ export interface BuildPrivacyReportParams {
   backendUsed: InferenceBackend;
   outputSizeBytes: number;
   audioPreserved: boolean;
-  storageMode?: 'opfs' | 'memory';
+  storageMode?: 'disk' | 'opfs' | 'memory';
   blurEngine?: 'webgl2' | 'canvas2d';
   outputBitrateBps?: number;
   exemptedTracksCount?: number;

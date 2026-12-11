@@ -142,18 +142,37 @@ export function ReviewExportStage({
     if (outVid.ended || outVid.currentTime >= (outVid.duration || duration) - 0.05) {
       outVid.currentTime = 0;
       origVid.currentTime = 0;
-    } else {
+    } else if (Math.abs(origVid.currentTime - outVid.currentTime) > 0.08) {
       origVid.currentTime = outVid.currentTime;
     }
 
     try {
-      await Promise.all([outVid.play(), origVid.play()]);
-      setIsPlaying(true);
-    } catch {
-      outVid.pause();
-      origVid.pause();
-      setIsPlaying(false);
+      await outVid.play();
+    } catch (err) {
+      // Autoplay restriction with audio: fall back to muted playback rather than stalling
+      if (err instanceof DOMException && err.name === 'NotAllowedError' && !outVid.muted) {
+        outVid.muted = true;
+        setIsMuted(true);
+        try {
+          await outVid.play();
+        } catch {
+          outVid.pause();
+          origVid.pause();
+          setIsPlaying(false);
+          return;
+        }
+      } else {
+        outVid.pause();
+        origVid.pause();
+        setIsPlaying(false);
+        return;
+      }
     }
+
+    setIsPlaying(true);
+    origVid.play().catch(() => {
+      // Original comparison track may still be seeking; syncTick will align it
+    });
   };
 
   const toggleMute = () => {
@@ -297,7 +316,10 @@ export function ReviewExportStage({
             }}
           >
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            LOCAL EXPORT COMPLETE · {formatBytes(report.outputSizeBytes)}
+            {report.directSavedToDisk
+              ? 'SAVED DIRECTLY TO DISK'
+              : 'LOCAL EXPORT COMPLETE'}{' '}
+            · {formatBytes(report.outputSizeBytes)}
           </span>
         </div>
       </div>
@@ -442,20 +464,18 @@ export function ReviewExportStage({
           {/* Unified Transport Bar */}
           <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3.5 sm:px-5">
             <div className="flex items-center gap-3">
-              <motion.button
+              <button
                 type="button"
-                whileTap={{ scale: 0.92 }}
-                transition={SPRING_SNAPPY}
                 onClick={() => void togglePlay()}
                 aria-label={isPlaying ? 'Pause comparison playback' : 'Play comparison playback'}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-grid)] bg-[var(--ink-primary)] text-[var(--bg-canvas)] transition-opacity hover:opacity-85"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-grid)] bg-[var(--ink-primary)] text-[var(--bg-canvas)] transition-transform duration-100 hover:opacity-85 active:scale-90"
               >
                 {isPlaying ? (
                   <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
                 ) : (
                   <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                 )}
-              </motion.button>
+              </button>
 
               <span className="font-mono-tech w-14 shrink-0 text-xs font-semibold text-[var(--ink-primary)]">
                 {formatTimestamp(currentTime)}
@@ -535,7 +555,18 @@ export function ReviewExportStage({
               <span className="font-mono-tech text-[10px] font-semibold text-[var(--ink-secondary)]">
                 {formatBackendLabel(report.backendUsed)}
                 {report.blurEngine === 'webgl2' ? ' · WEBGL2' : ''}
-                {report.storageMode ? ` · ${report.storageMode === 'opfs' ? 'OPFS' : 'RAM'}` : ''}
+                {report.storageMode
+                  ? ` · ${
+                      report.storageMode === 'disk'
+                        ? 'DISK'
+                        : report.storageMode === 'opfs'
+                          ? 'OPFS'
+                          : 'RAM'
+                    }`
+                  : ''}
+                {report.segmentsProcessed && report.segmentsProcessed > 1
+                  ? ` · ${report.segmentsProcessed} PARTS`
+                  : ''}
               </span>
             </div>
 
@@ -680,12 +711,16 @@ export function ReviewExportStage({
               }}
             >
               <span className="inline-flex items-center gap-2">
-                {hasDownloaded ? (
+                {hasDownloaded || report.directSavedToDisk ? (
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                 ) : (
                   <Download className="h-4 w-4" aria-hidden="true" />
                 )}
-                {hasDownloaded ? 'SAVED — DOWNLOAD AGAIN' : 'DOWNLOAD MP4'}
+                {report.directSavedToDisk
+                  ? 'SAVED DIRECTLY TO DISK — DOWNLOAD COPY'
+                  : hasDownloaded
+                    ? 'SAVED — DOWNLOAD AGAIN'
+                    : 'DOWNLOAD MP4'}
               </span>
               <span className="opacity-90">{formatBytes(report.outputSizeBytes)}</span>
             </button>

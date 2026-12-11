@@ -5,8 +5,10 @@ import type {
   InferenceBackend,
   PrivacyReport,
   ProcessingProgress,
+  TrackedFaceMask,
   VideoMetadata,
 } from '../types';
+import type { CompletedSegmentMeta } from './opfsJobStore';
 
 export type WorkerRequest =
   | {
@@ -29,6 +31,26 @@ export type WorkerRequest =
       type: 'PROCESS_VIDEO';
       file: File;
       config: AnonymizationConfig;
+    }
+  | {
+      id: string;
+      type: 'PROCESS_SEGMENT';
+      jobId: string;
+      segmentIndex: number;
+      startSec: number;
+      endSec: number;
+      file: File;
+      config: AnonymizationConfig;
+      seedMasks?: TrackedFaceMask[];
+    }
+  | {
+      id: string;
+      type: 'STITCH_SEGMENTS';
+      jobId: string;
+      segments: CompletedSegmentMeta[];
+      originalFile: File;
+      outputFileName: string;
+      directSaveHandle?: FileSystemFileHandle | null;
     }
   | {
       id: string;
@@ -70,6 +92,25 @@ export type WorkerResultResponse =
       outputBuffer?: ArrayBuffer;
       outputFileName: string;
       report: PrivacyReport;
+    }
+  | {
+      id: string;
+      type: 'RESULT';
+      operation: 'PROCESS_SEGMENT';
+      segmentMeta: CompletedSegmentMeta;
+      backendUsed: InferenceBackend;
+      blurEngine: 'webgl2' | 'canvas2d';
+    }
+  | {
+      id: string;
+      type: 'RESULT';
+      operation: 'STITCH_SEGMENTS';
+      outputBlob?: Blob;
+      outputBuffer?: ArrayBuffer;
+      outputSizeBytes: number;
+      audioPreserved: boolean;
+      storageMode: 'disk' | 'opfs' | 'memory';
+      directSaved: boolean;
     }
   | {
       id: string;

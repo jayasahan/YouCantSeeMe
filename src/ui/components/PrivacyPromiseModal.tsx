@@ -1,6 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Cpu, Lock, ShieldAlert, X } from 'lucide-react';
+import { CheckCircle2, Cpu, HardDrive, Lock, ShieldAlert, Trash2, X } from 'lucide-react';
+import {
+  clearAllYcsmStorage,
+  getYcsmStorageUsageBytes,
+} from '@/engine/video/opfsJobStore';
+import { formatBytes } from '@/ui/format';
 import { modalBackdropVariants, modalDialogVariants } from '@/ui/motion';
 
 interface PrivacyPromiseModalProps {
@@ -47,14 +52,40 @@ const ETHICAL_PRINCIPLES = [
 ] as const;
 
 export function PrivacyPromiseModal({ open, onClose }: PrivacyPromiseModalProps) {
+  const [cacheBytes, setCacheBytes] = useState<number | null>(null);
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [cacheClearedMsg, setCacheClearedMsg] = useState<string | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    setCacheClearedMsg(null);
+    let active = true;
+    void getYcsmStorageUsageBytes().then((bytes) => {
+      if (active) setCacheBytes(bytes);
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [open, onClose]);
+
+  const handleClearCache = async () => {
+    setIsClearingCache(true);
+    try {
+      const { clearedBytes } = await clearAllYcsmStorage();
+      const remaining = await getYcsmStorageUsageBytes();
+      setCacheBytes(remaining);
+      setCacheClearedMsg(
+        clearedBytes > 0 ? `Cleared ${formatBytes(clearedBytes)}` : 'Cache already empty',
+      );
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -129,9 +160,41 @@ export function PrivacyPromiseModal({ open, onClose }: PrivacyPromiseModalProps)
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    Powered by the open-source YuNet ONNX face detector via ONNX Runtime Web (WASM SIMD / WebGPU) and native hardware WebCodecs.
+                    Powered by the open-source YuNet ONNX face detector via ONNX Runtime Web (Multi-Threaded WASM SIMD) and native hardware WebCodecs.
                   </p>
                 </div>
+              </div>
+
+              {/* Local OPFS Cache & Checkpoints Control */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-[var(--ink-primary)]" aria-hidden="true" />
+                    <span className="font-mono-tech text-[11px] font-bold tracking-[0.08em] uppercase">
+                      LOCAL BROWSER STORAGE (OPFS)
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    Used solely for temporary disk streaming and paused long-video checkpoints on this device. Auto-purged after 24 hours.
+                  </p>
+                  <p className="font-mono-tech mt-1 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase">
+                    CURRENT USAGE: {cacheBytes === null ? 'MEASURING…' : formatBytes(cacheBytes)}
+                    {cacheClearedMsg ? ` · ${cacheClearedMsg}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isClearingCache}
+                  onClick={() => void handleClearCache()}
+                  className="font-mono-tech inline-flex shrink-0 cursor-pointer items-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-3 py-1.5 text-[10px] font-bold tracking-[0.08em] text-[var(--ink-primary)] uppercase transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {cacheClearedMsg ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-ok)' }} aria-hidden="true" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {isClearingCache ? 'Clearing…' : 'Clear Local Cache'}
+                </button>
               </div>
 
               {/* 7 Ethical Principles */}

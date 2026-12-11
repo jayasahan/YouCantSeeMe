@@ -102,13 +102,13 @@ describe('validateVideoGuardrails', () => {
     expect(validateVideoGuardrails(portrait)).toEqual([]);
   });
 
-  it('emits non-blocking advisory warnings for 4K, >2 min, and >100 MB clips', () => {
+  it('emits non-blocking advisory warnings for 4K, >2 min, and >250 MB clips', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({
-        durationSec: 180,
+        durationSec: 1500, // 25 minutes
         displayWidth: 3840,
         displayHeight: 2160,
-        fileSizeBytes: 150 * 1024 * 1024,
+        fileSizeBytes: 600 * 1024 * 1024, // 600 MB
       }),
     );
     expect(issues).toHaveLength(3);
@@ -120,7 +120,7 @@ describe('validateVideoGuardrails', () => {
     ]);
   });
 
-  it('flags DURATION_EXCEEDED error above 5 minutes (300s)', () => {
+  it('flags DURATION_EXCEEDED error above 60 minutes (3600s)', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({ durationSec: YCSM_LIMITS.maxDurationSec + 1 }),
     );
@@ -137,7 +137,7 @@ describe('validateVideoGuardrails', () => {
     expect(issues5k[0].severity).toBe('error');
   });
 
-  it('flags SIZE_EXCEEDED error above 250 MB', () => {
+  it('flags SIZE_EXCEEDED error above 4 GB', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({ fileSizeBytes: YCSM_LIMITS.maxFileSizeBytes + 1 }),
     );
@@ -156,10 +156,10 @@ describe('validateVideoGuardrails', () => {
   it('reports multiple simultaneous guardrail errors', () => {
     const issues = validateVideoGuardrails(
       makeValidMetadata({
-        durationSec: 420,
+        durationSec: 4000,
         displayWidth: 5120,
         displayHeight: 2880,
-        fileSizeBytes: 320 * 1024 * 1024,
+        fileSizeBytes: 5 * 1024 * 1024 * 1024,
       }),
     );
     expect(issues.every((i) => i.severity === 'error')).toBe(true);

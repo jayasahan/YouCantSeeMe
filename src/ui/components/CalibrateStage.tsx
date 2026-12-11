@@ -5,8 +5,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   Eye,
+  HardDrive,
+  Layers,
   Loader2,
+  PlayCircle,
+  RotateCcw,
   ScanFace,
   UserCheck,
   X,
@@ -27,7 +32,15 @@ import {
   computeHistogramSimilarity,
   extractAppearanceHistogram,
 } from '@/engine/tracking';
+import type { ChunkedJobManifest } from '@/engine/video/opfsJobStore';
 import { EXPORT_QUALITY_PRESETS } from '@/engine/video/qualityConfig';
+import {
+  CHUNKED_AUTO_THRESHOLD_SEC,
+  DEFAULT_SEGMENT_DURATION_SEC,
+  MIN_TAIL_SEGMENT_SEC,
+  planVideoSegments,
+  type StorageHeadroomEstimate,
+} from '@/engine/video/segmentPlanner';
 import { formatBitrate, formatBytes, formatDuration, formatTimestamp } from '@/ui/format';
 import { SPRING_SNAPPY } from '@/ui/motion';
 
@@ -36,12 +49,21 @@ interface CalibrateStageProps {
   metadata: VideoMetadata;
   issues: GuardrailIssue[];
   config: AnonymizationConfig;
+  resumableCheckpoint: ChunkedJobManifest | null;
+  storageHeadroom: StorageHeadroomEstimate | null;
+  directSaveSupported: boolean;
+  directSaveFileName: string | null;
+  forceChunkedMode: boolean;
+  onToggleForceChunked: (enabled: boolean) => void;
+  onPickDirectSaveFile: () => void;
+  onClearDirectSaveFile: () => void;
+  onDiscardCheckpoint: () => void;
   onChangeConfig: (next: AnonymizationConfig) => void;
   onPreviewFrame: (
     bitmap: ImageBitmap,
     config: AnonymizationConfig,
   ) => Promise<FramePreviewResult>;
-  onStartProcessing: () => void;
+  onStartProcessing: (options?: { startFresh?: boolean }) => void;
   onChangeVideo: () => void;
 }
 
@@ -60,6 +82,15 @@ export function CalibrateStage({
   metadata,
   issues,
   config,
+  resumableCheckpoint,
+  storageHeadroom,
+  directSaveSupported,
+  directSaveFileName,
+  forceChunkedMode,
+  onToggleForceChunked,
+  onPickDirectSaveFile,
+  onClearDirectSaveFile,
+  onDiscardCheckpoint,
   onChangeConfig,
   onPreviewFrame,
   onStartProcessing,
@@ -96,6 +127,18 @@ export function CalibrateStage({
   const isAbove1080p =
     Math.min(metadata.displayWidth, metadata.displayHeight) > 1080 ||
     Math.max(metadata.displayWidth, metadata.displayHeight) > 1920;
+  const isAutoChunked =
+    metadata.durationSec > CHUNKED_AUTO_THRESHOLD_SEC + MIN_TAIL_SEGMENT_SEC;
+  const canToggleChunked = metadata.durationSec > 21;
+  const isChunkedActive = isAutoChunked || (canToggleChunked && forceChunkedMode);
+  const plannedSegmentSec = isAutoChunked ? DEFAULT_SEGMENT_DURATION_SEC : 20;
+  const plannedSegments = isChunkedActive
+    ? planVideoSegments(metadata.durationSec, plannedSegmentSec)
+    : [];
+  const showStorageCard =
+    isChunkedActive ||
+    metadata.fileSizeBytes > 100 * 1024 * 1024 ||
+    Boolean(directSaveFileName);
 
   const paintDisplayCanvas = useCallback((preferOriginal: boolean) => {
     const canvas = displayCanvasRef.current;
@@ -618,6 +661,61 @@ export function CalibrateStage({
           aria-label="Anonymization configuration controls"
           className="space-y-4 lg:col-span-4"
         >
+          {/* 0. Saved Checkpoint Resume Banner */}
+          {resumableCheckpoint && (
+            <div
+              className="border p-4"
+              style={{
+                borderColor: 'var(--accent-ok)',
+                backgroundColor: 'var(--accent-ok-soft)',
+              }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <PlayCircle
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: 'var(--accent-ok)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono-tech text-[10px] font-bold tracking-[0.1em] text-[var(--ink-primary)] uppercase">
+                    SAVED CHECKPOINT FOUND · PART {resumableCheckpoint.completedSegments.length} /{' '}
+                    {resumableCheckpoint.totalSegments}
+                  </span>
+                </div>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-primary)]">
+                {resumableCheckpoint.completedSegments.length >=
+                resumableCheckpoint.totalSegments
+                  ? 'All video parts are already anonymized on disk — ready to run lossless stitching.'
+                  : `${resumableCheckpoint.completedSegments.length} of ${resumableCheckpoint.totalSegments} parts are saved locally in OPFS. Resume without re-processing finished parts.`}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={hasBlockingError}
+                  onClick={() => onStartProcessing({ startFresh: false })}
+                  className="font-mono-tech inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold tracking-[0.08em] text-white uppercase transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent-ok)' }}
+                >
+                  <span>
+                    {resumableCheckpoint.completedSegments.length >=
+                    resumableCheckpoint.totalSegments
+                      ? 'RESUME STITCHING →'
+                      : `RESUME FROM PART ${resumableCheckpoint.completedSegments.length + 1} →`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onDiscardCheckpoint}
+                  className="font-mono-tech inline-flex cursor-pointer items-center gap-1 border border-[var(--border-grid)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-primary)] uppercase hover:bg-[var(--bg-subtle)]"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  Start Fresh
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. Privacy Strength Segmented Control */}
           <div className="brutal-border bg-[var(--bg-surface)] p-4">
             <div className="flex items-center justify-between">
@@ -938,6 +1036,23 @@ export function CalibrateStage({
                 </button>
               </div>
             )}
+            {canToggleChunked && (
+              <PipelineToggleRow
+                label={
+                  isAutoChunked
+                    ? 'Chunked Memory-Saver Mode (Auto)'
+                    : 'Chunked Memory-Saver Mode'
+                }
+                description={
+                  isAutoChunked
+                    ? 'Splits long footage into 2-minute OPFS parts and hard-flushes worker RAM between every part. Supports Pause & Resume.'
+                    : 'Splits clip into ~20s isolated parts, flushes worker RAM between parts, and enables Pause & Resume checkpoints.'
+                }
+                checked={isChunkedActive}
+                disabled={isAutoChunked}
+                onChange={onToggleForceChunked}
+              />
+            )}
             {isAbove1080p && (
               <PipelineToggleRow
                 label="Downscale 4K → 1080p"
@@ -952,6 +1067,111 @@ export function CalibrateStage({
               />
             )}
           </div>
+
+          {/* 3.5. Long-Video Engine & Direct-to-Disk Storage Card */}
+          {showStorageCard && (
+            <div className="brutal-border bg-[var(--bg-surface)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Layers
+                    className="h-3.5 w-3.5"
+                    style={{ color: 'var(--accent-signal)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono-tech text-[11px] font-bold tracking-[0.1em] text-[var(--ink-primary)] uppercase">
+                    CHUNKED ENGINE &amp; STORAGE
+                  </span>
+                </div>
+                {plannedSegments.length > 1 && (
+                  <span className="font-mono-tech border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-bold tracking-[0.08em] text-[var(--ink-primary)] uppercase">
+                    {plannedSegments.length} PARTS
+                  </span>
+                )}
+              </div>
+
+              {plannedSegments.length > 1 && (
+                <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  Planned as{' '}
+                  <strong className="font-mono-tech text-[var(--ink-primary)]">
+                    {plannedSegments.length} × {isAutoChunked ? '2-min' : '20s'}
+                  </strong>{' '}
+                  parts. Worker RAM &amp; VRAM are hard-flushed between every part, then stitched losslessly with uncut original audio.
+                </p>
+              )}
+
+              {storageHeadroom?.supported && storageHeadroom.availableBytes !== null && (
+                <div
+                  className="mt-2.5 border px-3 py-2 text-[11px]"
+                  style={{
+                    borderColor: storageHeadroom.isLowSpace
+                      ? 'var(--accent-warn)'
+                      : 'var(--border-hairline)',
+                    backgroundColor: storageHeadroom.isLowSpace
+                      ? 'var(--accent-warn-soft)'
+                      : 'var(--bg-canvas)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono-tech text-[10px]">
+                    <span className="font-bold text-[var(--ink-primary)] uppercase">
+                      LOCAL DISK FREE: {formatBytes(storageHeadroom.availableBytes)}
+                    </span>
+                    <span className="text-[var(--ink-secondary)] uppercase">
+                      EST. ~{formatBytes(storageHeadroom.estimatedNeededBytes)}
+                    </span>
+                  </div>
+                  {storageHeadroom.isLowSpace && (
+                    <p className="mt-1 text-[11px] leading-snug text-[var(--ink-primary)]">
+                      Browser storage quota is tight for this file. Choose Direct-to-Disk save below or use Compact quality to reduce temporary space.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {directSaveSupported && (
+                <div className="mt-3">
+                  {directSaveFileName ? (
+                    <div
+                      className="flex items-center justify-between gap-2 border px-3 py-2"
+                      style={{
+                        borderColor: 'var(--accent-ok)',
+                        backgroundColor: 'var(--accent-ok-soft)',
+                      }}
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <CheckCircle2
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: 'var(--accent-ok)' }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-mono-tech truncate text-[10px] font-bold tracking-[0.06em] text-[var(--ink-primary)] uppercase">
+                          DIRECT SAVE: {directSaveFileName}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onClearDirectSaveFile}
+                        className="font-mono-tech shrink-0 cursor-pointer text-[10px] font-semibold tracking-[0.06em] text-[var(--ink-secondary)] uppercase hover:text-[var(--ink-primary)]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onPickDirectSaveFile}
+                      className="font-mono-tech flex w-full cursor-pointer items-center justify-center gap-1.5 border border-[var(--border-grid)] bg-[var(--bg-canvas)] px-3 py-2 text-[10px] font-bold tracking-[0.08em] text-[var(--ink-primary)] uppercase transition-colors hover:bg-[var(--bg-subtle)]"
+                    >
+                      <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                      Save Directly to Disk (.mp4)
+                    </button>
+                  )}
+                  <p className="mt-1.5 text-[10px] leading-snug text-[var(--ink-secondary)]">
+                    Optional (Chrome/Edge): streams the final stitched MP4 straight to your chosen folder with zero browser-RAM buffering.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 4. Monospace File Spec Readout */}
           <div className="brutal-border bg-[var(--bg-surface)]">
@@ -1049,13 +1269,15 @@ export function CalibrateStage({
               whileTap={hasBlockingError ? undefined : { scale: 0.98 }}
               transition={SPRING_SNAPPY}
               disabled={hasBlockingError}
-              onClick={onStartProcessing}
-              className="font-mono-tech flex w-full items-center justify-center gap-2 py-3.5 text-xs font-bold tracking-[0.12em] text-white uppercase shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+              onClick={() => onStartProcessing({ startFresh: false })}
+              className="font-mono-tech flex w-full cursor-pointer items-center justify-center gap-2 py-3.5 text-xs font-bold tracking-[0.12em] text-white uppercase shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-45"
               style={{
                 backgroundColor: 'var(--accent-signal)',
               }}
             >
-              <span>ANONYMIZE LOCALLY</span>
+              <span>
+                {resumableCheckpoint ? 'RESUME ANONYMIZATION' : 'ANONYMIZE LOCALLY'}
+              </span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </motion.button>
             <p className="text-center font-mono-tech text-[10px] tracking-[0.06em] text-[var(--ink-secondary)]">
@@ -1109,11 +1331,13 @@ function PipelineToggleRow({
   label,
   description,
   checked,
+  disabled = false,
   onChange,
 }: {
   label: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   return (
@@ -1129,8 +1353,13 @@ function PipelineToggleRow({
         role="switch"
         aria-checked={checked}
         aria-label={label}
-        onClick={() => onChange(!checked)}
-        className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border"
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) onChange(!checked);
+        }}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border ${
+          disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+        }`}
         style={{
           backgroundColor: checked ? 'var(--accent-signal)' : 'var(--bg-subtle)',
           borderColor: checked ? 'var(--accent-signal)' : 'var(--border-hairline)',

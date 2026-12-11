@@ -128,7 +128,7 @@ export interface FlaggedTimestamp {
 }
 
 export interface ProcessingProgress {
-  phase: 'loading-model' | 'demuxing' | 'scanning' | 'processing' | 'finalizing';
+  phase: 'loading-model' | 'demuxing' | 'scanning' | 'processing' | 'stitching' | 'finalizing';
   /** 0..1 overall completion */
   progress: number;
   processedFrames: number;
@@ -140,6 +140,14 @@ export interface ProcessingProgress {
   etaMs: number | null;
   /** Optional downscaled preview frame bitmap for live UI feedback */
   previewBitmap?: ImageBitmap;
+  /** Optional multi-segment chunked progress info */
+  segmentInfo?: {
+    currentSegment: number; // 1-based
+    totalSegments: number;
+    completedSegments: number;
+    memoryFlushes: number;
+    wakeLockActive: boolean;
+  };
 }
 
 export interface PrivacyReport {
@@ -157,14 +165,18 @@ export interface PrivacyReport {
   backendUsed: InferenceBackend;
   outputSizeBytes: number;
   audioPreserved: boolean;
-  /** Where the exported MP4 was assembled ('opfs' disk stream vs 'memory' buffer) */
-  storageMode?: 'opfs' | 'memory';
+  /** Where the exported MP4 was assembled ('disk' direct save, 'opfs' disk stream, or 'memory' buffer) */
+  storageMode?: 'disk' | 'opfs' | 'memory';
   /** Active facial blur acceleration engine ('webgl2' GPU shader or 'canvas2d' fallback) */
   blurEngine?: 'webgl2' | 'canvas2d';
   /** Measured output video bitrate in bits per second */
   outputBitrateBps?: number;
   /** Number of unique consenting tracks kept sharp via Click-to-Exempt */
   exemptedTracksCount?: number;
+  /** Number of segments processed when chunked long-video mode was used */
+  segmentsProcessed?: number;
+  /** True when final MP4 was streamed straight to the user's chosen disk file via showSaveFilePicker */
+  directSavedToDisk?: boolean;
 }
 
 export interface AnonymizationResult {

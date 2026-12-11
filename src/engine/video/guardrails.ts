@@ -67,31 +67,32 @@ export function validateVideoGuardrails(metadata: VideoMetadata): GuardrailIssue
       issues.push({
         code: 'DURATION_EXCEEDED',
         severity: 'error',
-        message: `Video duration (${metadata.durationSec.toFixed(1)}s) exceeds the ${mins}-minute (${YCSM_LIMITS.maxDurationSec}s) browser-local limit.`,
+        message: `Video duration (${Math.round(metadata.durationSec / 60)}m) exceeds the ${mins}-minute browser-local limit.`,
       });
     } else if (metadata.durationSec > YCSM_LIMITS.advisoryDurationSec) {
+      const mins = (metadata.durationSec / 60).toFixed(1);
       issues.push({
         code: 'DURATION_EXCEEDED',
         severity: 'warning',
-        message: `Long video (${Math.round(metadata.durationSec)}s). OPFS disk streaming will keep memory flat; enable "Fast 2× Cadence" to cut processing time nearly in half.`,
+        message: `Long-form video (${mins} min). YCSM will automatically process in 2-minute segments, flush worker RAM between parts, and let you Pause & Resume anytime.`,
       });
     }
   }
 
   if (Number.isFinite(metadata.fileSizeBytes)) {
-    const sizeMb = (metadata.fileSizeBytes / (1024 * 1024)).toFixed(1);
-    const limitMb = Math.round(YCSM_LIMITS.maxFileSizeBytes / (1024 * 1024));
+    const sizeMb = metadata.fileSizeBytes / (1024 * 1024);
+    const limitGb = (YCSM_LIMITS.maxFileSizeBytes / (1024 * 1024 * 1024)).toFixed(0);
     if (metadata.fileSizeBytes > YCSM_LIMITS.maxFileSizeBytes) {
       issues.push({
         code: 'SIZE_EXCEEDED',
         severity: 'error',
-        message: `File size (${sizeMb} MB) exceeds the ${limitMb} MB browser-local limit.`,
+        message: `File size (${(sizeMb / 1024).toFixed(2)} GB) exceeds the ${limitGb} GB browser-local limit.`,
       });
     } else if (metadata.fileSizeBytes > YCSM_LIMITS.advisoryFileSizeBytes) {
       issues.push({
         code: 'SIZE_EXCEEDED',
         severity: 'warning',
-        message: `Large file (${sizeMb} MB). Output will stream directly to local browser storage (OPFS) to keep RAM usage low.`,
+        message: `Large file (${sizeMb.toFixed(0)} MB). Use "Save Directly to Disk" below (Chrome/Edge) to stream the final MP4 straight to your hard drive with zero extra browser quota.`,
       });
     }
   }

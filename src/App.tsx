@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { AlertCircle, RefreshCw, X } from 'lucide-react';
-import { LocalWorkerEngine } from '@/engine/video/localWorkerEngine';
+import { AlertCircle, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import {
+  LocalWorkerEngine,
+  ProcessingPausedError,
+} from '@/engine/video/localWorkerEngine';
 import { detectEngineCapabilities } from '@/engine/capabilities';
 import { generateSampleVideo } from '@/engine/sampleGenerator';
 import { DEFAULT_ANONYMIZATION_CONFIG } from '@/engine/constants';
+import { buildOutputFileName } from '@/engine/video/guardrails';
+import type { ChunkedJobManifest } from '@/engine/video/opfsJobStore';
+import { computeExportBitrateBps } from '@/engine/video/qualityConfig';
+import {
+  CHUNKED_AUTO_THRESHOLD_SEC,
+  DEFAULT_SEGMENT_DURATION_SEC,
+  estimateStorageHeadroom,
+  MIN_TAIL_SEGMENT_SEC,
+  type StorageHeadroomEstimate,
+} from '@/engine/video/segmentPlanner';
 import type {
   AnonymizationConfig,
   AnonymizationResult,
@@ -12,7 +25,6 @@ import type {
   GuardrailIssue,
   InferenceBackend,
   ProcessingProgress,
-  VideoAnonymizerEngine,
   VideoMetadata,
 } from '@/engine/types';
 import { HeaderBar, type ThemeMode } from '@/ui/components/HeaderBar';
@@ -70,9 +82,32 @@ function isCancellationError(error: unknown): boolean {
   );
 }
 
+interface SavePickerWindow {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<FileSystemFileHandle>;
+}
+
+function resolveSegmentDuration(durationSec: number, forceChunked: boolean): number {
+  if (durationSec > CHUNKED_AUTO_THRESHOLD_SEC + MIN_TAIL_SEGMENT_SEC) {
+    return DEFAULT_SEGMENT_DURATION_SEC;
+  }
+  return forceChunked ? 20 : DEFAULT_SEGMENT_DURATION_SEC;
+}
+
 export function App() {
   const capabilities = useMemo(() => detectEngineCapabilities(), []);
-  const engineRef = useRef<VideoAnonymizerEngine | null>(null);
+  const directSaveSupported = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as SavePickerWindow).showSaveFilePicker === 'function',
+    [],
+  );
+  const engineRef = useRef<LocalWorkerEngine | null>(null);
   const originalUrlRef = useRef<string | null>(null);
   const outputUrlRef = useRef<string | null>(null);
   const cancelledByUserRef = useRef(false);
@@ -85,6 +120,7 @@ export function App() {
   const [isInputBusy, setIsInputBusy] = useState(false);
   const [inputBusyLabel, setInputBusyLabel] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<ErrorBannerState | null>(null);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [originalVideoUrl, setOriginalVideoUrl] = useState<string | null>(null);
@@ -93,6 +129,14 @@ export function App() {
   const [config, setConfig] = useState<AnonymizationConfig>(
     DEFAULT_ANONYMIZATION_CONFIG,
   );
+  const [forceChunkedMode, setForceChunkedMode] = useState(false);
+  const [directSaveHandle, setDirectSaveHandle] = useState<FileSystemFileHandle | null>(
+    null,
+  );
+  const [resumableCheckpoint, setResumableCheckpoint] =
+    useState<ChunkedJobManifest | null>(null);
+  const [storageHeadroom, setStorageHeadroom] =
+    useState<StorageHeadroomEstimate | null>(null);
 
   const [progress, setProgress] = useState<ProcessingProgress>(INITIAL_PROGRESS);
   const [result, setResult] = useState<AnonymizationResult | null>(null);
@@ -181,6 +225,65 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [stage, result, hasDownloadedExport]);
 
+  // Check for saved OPFS checkpoints and estimate disk headroom whenever on Stage 02 Calibrate
+  useEffect(() => {
+    if (stage !== 'calibrate' || !selectedFile || !metadata) {
+      return;
+    }
+
+    let active = true;
+    const engine = engineRef.current;
+    const segLen = resolveSegmentDuration(metadata.durationSec, forceChunkedMode);
+
+    if (engine) {
+      void engine
+        .checkResumableJob(selectedFile, config, segLen)
+        .then((manifest) => {
+          if (active) setResumableCheckpoint(manifest);
+        })
+        .catch(() => {
+          if (active) setResumableCheckpoint(null);
+        });
+    }
+
+    const downscale = Boolean(config.downscaleTo1080p);
+    const outW =
+      downscale && Math.max(metadata.displayWidth, metadata.displayHeight) > 1920
+        ? metadata.displayWidth >= metadata.displayHeight
+          ? 1920
+          : Math.round((metadata.displayWidth / metadata.displayHeight) * 1920)
+        : metadata.displayWidth;
+    const outH =
+      downscale && Math.max(metadata.displayWidth, metadata.displayHeight) > 1920
+        ? metadata.displayHeight > metadata.displayWidth
+          ? 1920
+          : Math.round((metadata.displayHeight / metadata.displayWidth) * 1920)
+        : metadata.displayHeight;
+
+    const estBitrate = computeExportBitrateBps({
+      quality: config.exportQuality ?? 'match-source',
+      sourceBitrateBps: metadata.averageBitrateBps,
+      sourceWidth: metadata.displayWidth,
+      sourceHeight: metadata.displayHeight,
+      outputWidth: outW,
+      outputHeight: outH,
+      fps: metadata.fps || 30,
+    });
+
+    void estimateStorageHeadroom(
+      selectedFile.size,
+      estBitrate,
+      metadata.durationSec,
+      Boolean(directSaveHandle),
+    ).then((est) => {
+      if (active) setStorageHeadroom(est);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [stage, selectedFile, metadata, config, forceChunkedMode, directSaveHandle]);
+
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
@@ -199,6 +302,7 @@ export function App() {
   const performResetToInput = useCallback(() => {
     setPendingLeaveAction(null);
     setErrorBanner(null);
+    setInfoBanner(null);
     setHasDownloadedExport(false);
     revokeOutputUrl();
     revokeOriginalUrl();
@@ -207,6 +311,10 @@ export function App() {
     setSelectedFile(null);
     setMetadata(null);
     setIssues([]);
+    setDirectSaveHandle(null);
+    setResumableCheckpoint(null);
+    setStorageHeadroom(null);
+    setForceChunkedMode(false);
     setConfig((prev) =>
       prev.exemptProfiles && prev.exemptProfiles.length > 0
         ? { ...prev, exemptProfiles: [] }
@@ -219,6 +327,7 @@ export function App() {
   const performReconfigure = useCallback(() => {
     setPendingLeaveAction(null);
     setErrorBanner(null);
+    setInfoBanner(null);
     setHasDownloadedExport(false);
     revokeOutputUrl();
     engineRef.current?.cleanupTemp?.();
@@ -254,6 +363,7 @@ export function App() {
       if (!engine) return;
 
       setErrorBanner(null);
+      setInfoBanner(null);
       setIsInputBusy(true);
       setInputBusyLabel(`Inspecting "${file.name}" locally…`);
 
@@ -269,6 +379,10 @@ export function App() {
         setOriginalVideoUrl(nextUrl);
         setMetadata(inspected.metadata);
         setIssues(inspected.issues);
+        setDirectSaveHandle(null);
+        setResumableCheckpoint(null);
+        setStorageHeadroom(null);
+        setForceChunkedMode(false);
         setConfig((prev) =>
           prev.exemptProfiles && prev.exemptProfiles.length > 0
             ? { ...prev, exemptProfiles: [] }
@@ -336,62 +450,126 @@ export function App() {
     [],
   );
 
-  const handleStartProcessing = useCallback(async () => {
-    const engine = engineRef.current;
-    if (!engine || !selectedFile) return;
-
-    setErrorBanner(null);
-    revokeOutputUrl();
-    setResult(null);
-    cancelledByUserRef.current = false;
-    setProgress({
-      ...INITIAL_PROGRESS,
-      estimatedTotalFrames: metadata?.estimatedFrameCount ?? 0,
-    });
-    setStage('processing');
-
+  const handlePickDirectSaveFile = useCallback(async () => {
+    const picker = (window as unknown as SavePickerWindow).showSaveFilePicker;
+    if (!picker || !metadata) return;
     try {
-      const output = await engine.processVideo(
-        selectedFile,
-        config,
-        (nextProgress) => {
-          setProgress(nextProgress);
-        },
-      );
-
-      if (cancelledByUserRef.current) {
-        return;
-      }
-
-      const nextOutputUrl = URL.createObjectURL(output.outputBlob);
-      outputUrlRef.current = nextOutputUrl;
-      setBackend(output.report.backendUsed);
-      setHasDownloadedExport(false);
-      setResult(output);
-      setOutputVideoUrl(nextOutputUrl);
-      setStage('review');
+      const handle = await picker({
+        suggestedName: buildOutputFileName(metadata.fileName),
+        types: [
+          {
+            description: 'MP4 Video',
+            accept: { 'video/mp4': ['.mp4'] },
+          },
+        ],
+      });
+      setDirectSaveHandle(handle);
     } catch (err) {
-      if (cancelledByUserRef.current || isCancellationError(err)) {
-        setStage('calibrate');
-        return;
-      }
-      setStage('calibrate');
+      // User canceled the native file picker — ignore cleanly
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setErrorBanner({
         message:
           err instanceof Error
-            ? `Local processing error: ${err.message}`
-            : 'An unexpected error occurred during local video processing.',
-        retryAction: () => {
-          void handleStartProcessing();
-        },
-        retryLabel: 'Retry Processing',
+            ? `Could not open direct save picker: ${err.message}`
+            : 'Could not open direct save file picker.',
       });
     }
-  }, [selectedFile, config, metadata, revokeOutputUrl]);
+  }, [metadata]);
+
+  const handleDiscardCheckpoint = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine || !selectedFile || !metadata) return;
+    const segLen = resolveSegmentDuration(metadata.durationSec, forceChunkedMode);
+    await engine.discardResumableJob(selectedFile, config, segLen);
+    setResumableCheckpoint(null);
+    setInfoBanner(null);
+  }, [selectedFile, metadata, config, forceChunkedMode]);
+
+  const handleStartProcessing = useCallback(
+    async (options?: { startFresh?: boolean }) => {
+      const engine = engineRef.current;
+      if (!engine || !selectedFile) return;
+
+      setErrorBanner(null);
+      setInfoBanner(null);
+      revokeOutputUrl();
+      setResult(null);
+      cancelledByUserRef.current = false;
+      setProgress({
+        ...INITIAL_PROGRESS,
+        estimatedTotalFrames: metadata?.estimatedFrameCount ?? 0,
+      });
+      setStage('processing');
+
+      const durationSec = metadata?.durationSec ?? 0;
+      const segmentDurationSec = resolveSegmentDuration(durationSec, forceChunkedMode);
+
+      try {
+        const output = await engine.processVideo(
+          selectedFile,
+          config,
+          (nextProgress) => {
+            setProgress(nextProgress);
+          },
+          metadata ?? undefined,
+          {
+            segmentDurationSec,
+            forceChunked: forceChunkedMode,
+            startFresh: options?.startFresh,
+            directSaveHandle,
+          },
+        );
+
+        if (cancelledByUserRef.current) {
+          return;
+        }
+
+        const nextOutputUrl = URL.createObjectURL(output.outputBlob);
+        outputUrlRef.current = nextOutputUrl;
+        setBackend(output.report.backendUsed);
+        setHasDownloadedExport(Boolean(output.report.directSavedToDisk));
+        setResumableCheckpoint(null);
+        setResult(output);
+        setOutputVideoUrl(nextOutputUrl);
+        setStage('review');
+      } catch (err) {
+        if (err instanceof ProcessingPausedError) {
+          setStage('calibrate');
+          setInfoBanner(
+            err.completedSegments > 0
+              ? `Paused after ${err.completedSegments} of ${err.totalSegments} parts — progress saved locally in OPFS. Resume anytime.`
+              : 'Paused before Part 1 finished — click Anonymize Locally when ready to restart.',
+          );
+          return;
+        }
+        if (cancelledByUserRef.current || isCancellationError(err)) {
+          setStage('calibrate');
+          return;
+        }
+        setStage('calibrate');
+        setErrorBanner({
+          message:
+            err instanceof Error
+              ? `Local processing error: ${err.message}`
+              : 'An unexpected error occurred during local video processing.',
+          retryAction: () => {
+            void handleStartProcessing(options);
+          },
+          retryLabel: 'Retry Processing',
+        });
+      }
+    },
+    [selectedFile, config, metadata, forceChunkedMode, directSaveHandle, revokeOutputUrl],
+  );
+
+  const handlePauseProcessing = useCallback(() => {
+    engineRef.current?.pause();
+  }, []);
 
   const handleCancelProcessing = useCallback(() => {
     cancelledByUserRef.current = true;
     engineRef.current?.cancel();
+    setResumableCheckpoint(null);
     setStage('calibrate');
   }, []);
 
@@ -478,6 +656,47 @@ export function App() {
           )}
         </AnimatePresence>
 
+        {/* Dismissible Info Banner (Pause / Checkpoint Notice) */}
+        <AnimatePresence>
+          {infoBanner && !errorBanner && (
+            <motion.div
+              key="info-banner"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              role="status"
+              className="mx-auto mt-4 w-full max-w-[1400px] px-4 sm:px-6 lg:px-8"
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-xs"
+                style={{
+                  borderColor: 'var(--accent-ok)',
+                  backgroundColor: 'var(--accent-ok-soft)',
+                }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: 'var(--accent-ok)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    {infoBanner}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInfoBanner(null)}
+                  aria-label="Dismiss status notification"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-black/10 hover:text-[var(--ink-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Main 4-Stage Workspace */}
         <main className="flex-1">
           <AnimatePresence mode="wait">
@@ -516,10 +735,23 @@ export function App() {
                   metadata={metadata}
                   issues={issues}
                   config={config}
+                  resumableCheckpoint={resumableCheckpoint}
+                  storageHeadroom={storageHeadroom}
+                  directSaveSupported={directSaveSupported}
+                  directSaveFileName={directSaveHandle?.name ?? null}
+                  forceChunkedMode={forceChunkedMode}
+                  onToggleForceChunked={setForceChunkedMode}
+                  onPickDirectSaveFile={() => {
+                    void handlePickDirectSaveFile();
+                  }}
+                  onClearDirectSaveFile={() => setDirectSaveHandle(null)}
+                  onDiscardCheckpoint={() => {
+                    void handleDiscardCheckpoint();
+                  }}
                   onChangeConfig={setConfig}
                   onPreviewFrame={handlePreviewFrame}
-                  onStartProcessing={() => {
-                    void handleStartProcessing();
+                  onStartProcessing={(opts) => {
+                    void handleStartProcessing(opts);
                   }}
                   onChangeVideo={handleResetToInput}
                 />
@@ -537,6 +769,7 @@ export function App() {
                 <ProcessingStage
                   fileName={metadata.fileName}
                   progress={progress}
+                  onPause={handlePauseProcessing}
                   onCancel={handleCancelProcessing}
                 />
               </motion.div>

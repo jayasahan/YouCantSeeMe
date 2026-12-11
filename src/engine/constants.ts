@@ -1,14 +1,14 @@
 import type { AnonymizationConfig, MaskStyle, PrivacyStrength } from './types';
 
 export const YCSM_LIMITS = {
-  maxDurationSec: 300, // 5 minutes via OPFS disk streaming
-  advisoryDurationSec: 120, // Suggest Fast 2x Cadence above 2 minutes
+  maxDurationSec: 3600, // Up to 60 minutes via 2-min chunked worker recycling
+  advisoryDurationSec: 120, // Above 2 minutes: chunked OPFS + RAM flush mode engages
   maxShortSidePx: 2160, // Up to 4K UHD (portrait & landscape)
   maxLongSidePx: 3840,
   advisoryShortSidePx: 1080,
   advisoryLongSidePx: 1920,
-  maxFileSizeBytes: 250 * 1024 * 1024, // 250 MB via OPFS disk streaming
-  advisoryFileSizeBytes: 100 * 1024 * 1024, // Advisory note above 100 MB
+  maxFileSizeBytes: 4 * 1024 * 1024 * 1024, // 4 GB via 8 MiB BlobSource slice + OPFS/Disk streaming
+  advisoryFileSizeBytes: 250 * 1024 * 1024, // Advisory above 250 MB recommending Direct-to-Disk Save
   acceptedExtensions: ['.mp4', '.m4v', '.mov', '.webm'],
   acceptedMimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
 } as const;

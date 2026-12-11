@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { Cpu, Square } from 'lucide-react';
+import { Cpu, Pause, RefreshCw, ShieldCheck, Square } from 'lucide-react';
 import type { ProcessingProgress } from '@/engine/types';
 import { formatEta } from '@/ui/format';
 import { SPRING_FLUID, SPRING_SNAPPY } from '@/ui/motion';
@@ -9,6 +9,7 @@ interface ProcessingStageProps {
   fileName: string;
   progress: ProcessingProgress;
   onCancel: () => void;
+  onPause?: () => void;
 }
 
 const PHASE_LABELS: Record<ProcessingProgress['phase'], string> = {
@@ -16,6 +17,7 @@ const PHASE_LABELS: Record<ProcessingProgress['phase'], string> = {
   demuxing: 'DEMUXING MP4',
   scanning: 'PASS 1/2 · SCANNING & SMOOTHING TRACKS',
   processing: 'MASKING & ENCODING VIDEO',
+  stitching: 'STITCHING SEGMENTS & UNCUT AUDIO (LOSSLESS)',
   finalizing: 'FINALIZING MP4 STREAM',
 };
 
@@ -23,6 +25,7 @@ export function ProcessingStage({
   fileName,
   progress,
   onCancel,
+  onPause,
 }: ProcessingStageProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastBitmapRef = useRef<ImageBitmap | null>(null);
@@ -65,6 +68,9 @@ export function ProcessingStage({
 
   const pct = Math.max(0, Math.min(100, Math.round(progress.progress * 100)));
   const phaseLabel = PHASE_LABELS[progress.phase];
+  const segInfo = progress.segmentInfo;
+  const isChunkedRun = Boolean(segInfo && segInfo.totalSegments > 1);
+  const canPauseNow = Boolean(onPause && isChunkedRun && progress.phase !== 'stitching');
 
   return (
     <section
@@ -198,6 +204,69 @@ export function ProcessingStage({
             />
           </div>
 
+          {/* Swiss Multi-Segment Progress Bar & Memory Reclamation Badges */}
+          {isChunkedRun && segInfo && (
+            <div className="mt-4 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono-tech text-[10px] font-bold tracking-[0.1em] text-[var(--ink-primary)] uppercase">
+                  {progress.phase === 'stitching'
+                    ? `STITCHING ALL ${segInfo.totalSegments} PARTS`
+                    : `PART ${segInfo.currentSegment} / ${segInfo.totalSegments}`}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono-tech inline-flex items-center gap-1 border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9px] font-bold tracking-[0.08em] text-[var(--ink-primary)] uppercase">
+                    <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                    RAM FLUSHED {segInfo.memoryFlushes}×
+                  </span>
+                  {segInfo.wakeLockActive && (
+                    <span
+                      className="font-mono-tech inline-flex items-center gap-1 px-2 py-0.5 text-[9px] font-bold tracking-[0.08em] uppercase"
+                      style={{
+                        backgroundColor: 'var(--accent-ok-soft)',
+                        color: 'var(--accent-ok)',
+                      }}
+                    >
+                      <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                      WAKE LOCK ACTIVE
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div
+                aria-label={`Completed ${segInfo.completedSegments} of ${segInfo.totalSegments} video segments`}
+                className="mt-2.5 grid gap-1"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.min(segInfo.totalSegments, 30)}, minmax(0, 1fr))`,
+                }}
+              >
+                {Array.from({ length: segInfo.totalSegments }, (_, idx) => {
+                  const isDone = idx < segInfo.completedSegments;
+                  const isActive =
+                    progress.phase !== 'stitching' && idx === segInfo.currentSegment - 1;
+                  return (
+                    <div
+                      key={`seg-cell-${idx}`}
+                      title={`Part ${idx + 1} of ${segInfo.totalSegments}: ${
+                        isDone ? 'Completed & Flushed' : isActive ? 'Processing' : 'Queued'
+                      }`}
+                      className={`h-2 border border-[var(--border-hairline)] transition-colors ${
+                        isActive ? 'animate-pulse' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isDone
+                          ? 'var(--accent-ok)'
+                          : isActive
+                            ? 'var(--accent-signal)'
+                            : 'var(--bg-subtle)',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 4-Cell Brutalist Monospace Telemetry Grid */}
           <dl className="mt-6 grid grid-cols-2 divide-y divide-[var(--border-hairline)] border border-[var(--border-grid)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <TelemetryCell
@@ -225,22 +294,53 @@ export function ProcessingStage({
             />
           </dl>
 
-          {/* Footer Action: Cancel Processing */}
+          {/* Footer Actions: Pause & Save / Cancel Processing */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
-            <span className="text-xs text-[var(--ink-secondary)]">
-              Keep this tab open while frames are encoded locally.
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-[var(--ink-secondary)]">
+                {isChunkedRun
+                  ? 'Completed parts are checkpointed locally to OPFS after each RAM flush.'
+                  : 'Keep this tab open while frames are encoded locally.'}
+              </span>
+              {!isChunkedRun && segInfo?.wakeLockActive && (
+                <span
+                  className="font-mono-tech inline-flex items-center gap-1 px-2 py-0.5 text-[9px] font-bold tracking-[0.08em] uppercase"
+                  style={{
+                    backgroundColor: 'var(--accent-ok-soft)',
+                    color: 'var(--accent-ok)',
+                  }}
+                >
+                  <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                  WAKE LOCK
+                </span>
+              )}
+            </div>
 
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              transition={SPRING_SNAPPY}
-              onClick={onCancel}
-              className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border border-[var(--border-grid)] bg-[var(--bg-canvas)] px-4 py-2 text-[11px] font-semibold tracking-[0.08em] text-[var(--ink-primary)] uppercase transition-colors hover:bg-[var(--accent-signal)] hover:text-white hover:border-[var(--accent-signal)]"
-            >
-              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-              Cancel Processing
-            </motion.button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canPauseNow && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={onPause}
+                  className="font-mono-tech inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-grid)] bg-[var(--bg-surface)] px-4 py-2 text-[11px] font-semibold tracking-[0.08em] text-[var(--ink-primary)] uppercase transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                  Pause &amp; Save Progress
+                </motion.button>
+              )}
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={SPRING_SNAPPY}
+                onClick={onCancel}
+                className="font-mono-tech inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-grid)] bg-[var(--bg-canvas)] px-4 py-2 text-[11px] font-semibold tracking-[0.08em] text-[var(--ink-primary)] uppercase transition-colors hover:border-[var(--accent-signal)] hover:bg-[var(--accent-signal)] hover:text-white"
+              >
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                Cancel Processing
+              </motion.button>
+            </div>
           </div>
         </div>
       </div>

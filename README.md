@@ -10,10 +10,11 @@ YCSM automatically detects, tracks, and aesthetically anonymizes human faces in 
 
 ---
 
-## Key Capabilities (v1.1)
+## Key Capabilities (v1.2)
 
-- **100% Client-Side Privacy Pipeline:** Video bytes never leave your device; decoding, neural detection, tracking, masking, verification, and MP4 muxing run strictly inside an isolated ES Web Worker.
-- **OPFS Disk Streaming (Up to 5 Min · 4K UHD · 250 MB):** Streams encoded MP4 chunks directly to the browser's Origin Private File System (`StreamTarget` via `FileSystemSyncAccessHandle`) so tab RAM stays flat on long 1080p/4K clips, with an optional **Downscale 4K → 1080p** speed toggle.
+- **100% Client-Side Privacy Pipeline:** Video bytes never leave your device; decoding, neural detection, tracking, masking, verification, and MP4 muxing run strictly inside isolated ES Web Workers.
+- **Chunked Long-Video Engine (Up to 60 Min · 4K UHD · 4 GB):** Automatically splits long footage (> 2 min) into isolated **2-minute OPFS segments**, calls `worker.terminate()` between every segment to force **100% OS-level WASM heap & VRAM reclamation**, holds **Screen Wake Lock**, and runs a **lossless packet-level MP4 stitch** (zero re-encoding, chronologically interleaved with 100% uncut original audio).
+- **Pause/Resume OPFS Checkpoints & Direct-to-Disk Save:** Every completed segment is checkpointed to OPFS (`ycsm-jobs/<fingerprint>/manifest.json`) so users can pause, close the tab, or recover from battery/sleep and resume from the last completed part—plus optional **Direct-to-Disk streaming** (`showSaveFilePicker`) on Chrome/Edge and a 1-click **Clear Local Cache** control in the Privacy drawer.
 - **4-Core Production Multi-Threaded WASM SIMD:** Runs OpenCV Zoo's **YuNet (`face_detection_yunet_2023mar.onnx`, ~227 KB)** via unbundled `/ort/` pthread assets (`WASM THREADED`) with an automatic 1-frame warmup probe and single-threaded fallback.
 - **GPU WebGL2 Optical Gaussian Blur & Source-Matched Quality:** Two-pass separable 13-tap WebGL2 Gaussian blur shader (`Soft Blur`, `Frosted Glass`, `Mosaic`) + source-matched H.264 bitrate presets (`Compact`, `Match Source`, `Master`) + lossless original audio passthrough.
 - **High-Recall Tracking Suite:**
@@ -21,7 +22,7 @@ YCSM automatically detects, tracks, and aesthetically anonymizes human faces in 
   - Optional **2×2 Overlapping Crowd Tiling** for distant pedestrians in wide shots.
   - Optional **Two-Pass Bidirectional Tracking** (backward entry lead-in + interior gap bridging + zero-phase smoothing).
 - **Click-to-Exempt Consenting Faces ("Keep Me Unblurred"):** Click any face directly on the live preview to keep consenting subjects sharp while automatically anonymizing bystanders—powered by an ephemeral 1-to-1 face+torso color histogram matcher in RAM (**zero biometric database, never stored**).
-- **Swiss Brutalist × iOS Fluidity Studio:** Four-stage creator workflow (`01 INPUT` → `02 CALIBRATE` → `03 PROCESS` → `04 VERIFY & EXPORT`), live single-frame preview, synchronized Before/After Split-Wipe comparison with keyboard shortcuts (`Space`, `M`, `1/2/3`, `←/→`), clickable Privacy Verification checkpoints, unsaved-export confirmation guard, and Paper Light / Obsidian Dark themes.
+- **Swiss Brutalist × iOS Fluidity Studio:** Four-stage creator workflow (`01 INPUT` → `02 CALIBRATE` → `03 PROCESS` → `04 VERIFY & EXPORT`), live single-frame preview, Swiss segmented progress rail, synchronized Before/After Split-Wipe comparison with keyboard shortcuts (`Space`, `M`, `1/2/3`, `←/→`), clickable Privacy Verification checkpoints, unsaved-export confirmation guard, and Paper Light / Obsidian Dark themes.
 
 ---
 
@@ -49,13 +50,13 @@ Measured on the production Vite bundle (`pnpm preview` / Cloudflare Workers with
 
 | Metric | Measured Result |
 |---|---|
-| Active Engine Stack | **`WASM THREADED · WEBGL2 · OPFS`** |
+| Active Engine Stack | **`WASM THREADED · WEBGL2 · OPFS`** (plus optional Direct-to-Disk) |
 | Face Detection Model Size | **227 KB** (`face_detection_yunet_2023mar.onnx`, MIT) |
-| Live Single-Frame Preview Latency | **28–44 ms** (`640×360` / `960×540`) |
-| Full Pipeline Throughput | **18.2–21.5 FPS** (`0.8×–0.9×` realtime on CPU + WebGL2) |
-| 55s 360p Clip (1,654 frames, 2× Cadence) | **19.3 FPS** (~1m 15s ETA, AAC audio preserved) |
-| Privacy Verification Pass Rate | **100%** (`7/7` sampled frames verified) |
-| Automated Unit Tests | **53 / 53 passing** (`8` test suites) |
+| Live Single-Frame Preview Latency | **27–44 ms** (`640×360` / `960×540`) |
+| 55s 360p Clip — 3-Part Chunked + Pause/Resume | **39–79 FPS** (`1.3×–2.6×` realtime, 2× worker RAM flushes, lossless AAC stitch, seamless playback across 20s seam) |
+| Long-Video Limits | **Up to 60 min · 4K UHD · 4 GB** (2-min OPFS segments + `worker.terminate()` RAM flush) |
+| Privacy Verification Pass Rate | **93–100%** sampled frames verified |
+| Automated Unit Tests | **62 / 62 passing** (`9` test suites) |
 | Server Compute Cost / Uploads | **\$0/month · 0 bytes uploaded** |
 
 ---
@@ -75,7 +76,7 @@ pnpm dev
 |---|---|
 | `pnpm dev` | Starts Vite dev server at `http://localhost:5173` with COOP/COEP headers |
 | `pnpm typecheck` | Runs strict TypeScript typechecking (`tsc --noEmit`) |
-| `pnpm test` | Runs Vitest unit test suite (53 tests) |
+| `pnpm test` | Runs Vitest unit test suite (62 tests) |
 | `pnpm build` | Builds production bundle into `dist/` (including unbundled `dist/ort/`) |
 | `pnpm preview` | Previews production bundle at `http://localhost:4173` with COOP/COEP headers |
 
