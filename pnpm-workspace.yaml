@@ -1,2 +1,3 @@
-ignoredBuiltDependencies:
-  - protobufjs
+strictDepBuilds: false
+allowBuilds:
+  protobufjs: false
