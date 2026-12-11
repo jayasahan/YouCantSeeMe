@@ -8,6 +8,7 @@ import {
   rgbaToYunetBgrNchw,
   type YuNetTensorLike,
 } from './yunetDecoder';
+import { computeOverlapTiles, mergeTiledDetections } from './tiledDetector';
 
 type OrtModule = typeof ortWasm;
 type CanvasLike = OffscreenCanvas | HTMLCanvasElement;
@@ -250,31 +251,16 @@ export class YuNetDetector {
     return ctx;
   }
 
-  /**
-   * Runs YuNet face detection on a canvas or ImageBitmap source.
-   * Letterboxes into the reusable 640×640 input surface, converts to raw [0, 255] BGR NCHW,
-   * runs ONNX inference, disposes all tensors, and decodes bounding boxes + 5 landmarks.
-   */
-  async detectFromCanvas(
+  private async detectRegion(
+    session: InferenceSession,
     source: OffscreenCanvas | HTMLCanvasElement | ImageBitmap,
-    srcWidth: number,
-    srcHeight: number,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
     scoreThreshold: number,
   ): Promise<FaceDetection[]> {
-    if (srcWidth <= 0 || srcHeight <= 0) {
-      return [];
-    }
-
-    if (!this.session) {
-      await this.init();
-    }
-
-    const session = this.session;
-    if (!session) {
-      throw new Error('YuNetDetector session is not available.');
-    }
-
-    const adaptiveDim = chooseAdaptiveInputDim(srcWidth, srcHeight);
+    const adaptiveDim = chooseAdaptiveInputDim(sw, sh);
     const nextWidth = this.fixedInputWidth ?? adaptiveDim;
     const nextHeight = this.fixedInputHeight ?? adaptiveDim;
     if (nextWidth !== this.inputWidth || nextHeight !== this.inputHeight) {
@@ -284,20 +270,20 @@ export class YuNetDetector {
     }
 
     const ctx = this.ensureWorkCanvas();
-    const transform = computeLetterbox(srcWidth, srcHeight, this.inputWidth, this.inputHeight);
+    const transform = computeLetterbox(sw, sh, this.inputWidth, this.inputHeight);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, this.inputWidth, this.inputHeight);
     ctx.drawImage(
       source,
-      0,
-      0,
-      srcWidth,
-      srcHeight,
+      sx,
+      sy,
+      sw,
+      sh,
       transform.padX,
       transform.padY,
-      srcWidth * transform.scale,
-      srcHeight * transform.scale,
+      sw * transform.scale,
+      sh * transform.scale,
     );
 
     const imageData = ctx.getImageData(0, 0, this.inputWidth, this.inputHeight);
@@ -338,6 +324,64 @@ export class YuNetDetector {
         }
       }
     }
+  }
+
+  /**
+   * Runs YuNet face detection on a canvas or ImageBitmap source.
+   * When `options.tiled` is enabled, runs an additional 2×2 overlapping tile pass
+   * and merges detections via NMS to catch small distant background faces.
+   */
+  async detectFromCanvas(
+    source: OffscreenCanvas | HTMLCanvasElement | ImageBitmap,
+    srcWidth: number,
+    srcHeight: number,
+    scoreThreshold: number,
+    options?: { tiled?: boolean },
+  ): Promise<FaceDetection[]> {
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      return [];
+    }
+
+    if (!this.session) {
+      await this.init();
+    }
+
+    const session = this.session;
+    if (!session) {
+      throw new Error('YuNetDetector session is not available.');
+    }
+
+    const fullFrameDetections = await this.detectRegion(
+      session,
+      source,
+      0,
+      0,
+      srcWidth,
+      srcHeight,
+      scoreThreshold,
+    );
+
+    if (!options?.tiled || Math.max(srcWidth, srcHeight) < 480) {
+      return fullFrameDetections;
+    }
+
+    const tiles = computeOverlapTiles(srcWidth, srcHeight, 0.14);
+    const tileResults: Array<{ tile: (typeof tiles)[number]; detections: FaceDetection[] }> = [];
+
+    for (const tile of tiles) {
+      const detections = await this.detectRegion(
+        session,
+        source,
+        tile.x,
+        tile.y,
+        tile.width,
+        tile.height,
+        scoreThreshold,
+      );
+      tileResults.push({ tile, detections });
+    }
+
+    return mergeTiledDetections(fullFrameDetections, tileResults);
   }
 
   dispose(): void {

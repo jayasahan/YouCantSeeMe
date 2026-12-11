@@ -123,4 +123,6 @@ export const DEFAULT_ANONYMIZATION_CONFIG: AnonymizationConfig = {
   detectEveryNFrames: 1,
   downscaleTo1080p: false,
   exportQuality: 'match-source',
+  crowdRecallMode: false,
+  twoPassSmoothing: false,
 };

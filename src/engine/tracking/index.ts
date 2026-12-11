@@ -4,3 +4,7 @@ export {
   FaceTracker,
   type TrackerFrameResult,
 } from './faceTracker';
+export {
+  smoothTrackTimeline,
+  type BidirectionalSmoothOptions,
+} from './bidirectionalSmoother';

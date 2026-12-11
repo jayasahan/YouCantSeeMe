@@ -9,6 +9,7 @@ import {
   Output,
   QTFF,
   Quality,
+  VideoSampleSink,
   WEBM,
   type ConversionOptions,
   type VideoSample,
@@ -17,13 +18,14 @@ import { PRIVACY_PRESETS } from '../constants';
 import { YuNetDetector } from '../detection';
 import { FaceMaskRenderer } from '../masking/faceMaskRenderer';
 import { PrivacyMetricsCollector } from '../privacy/privacyVerifier';
-import { FaceTracker, detectionToMask } from '../tracking';
+import { FaceTracker, detectionToMask, smoothTrackTimeline } from '../tracking';
 import type {
   AnonymizationConfig,
   FaceDetection,
   GuardrailIssue,
   InferenceBackend,
   ProcessingProgress,
+  TrackedFaceMask,
   VideoMetadata,
 } from '../types';
 import {
@@ -320,6 +322,7 @@ async function handlePreviewFrame(
       width,
       height,
       preset.scoreThreshold,
+      { tiled: Boolean(config.crowdRecallMode) },
     );
     const inferenceTimeMs = performance.now() - startMs;
 
@@ -562,6 +565,101 @@ async function handleProcessVideo(
     const preset = PRIVACY_PRESETS[config.privacyStrength];
     const tracker = new FaceTracker(preset, config.temporalSmoothing);
     const metrics = new PrivacyMetricsCollector();
+    const useTiled = Boolean(config.crowdRecallMode);
+    const useTwoPass = Boolean(config.twoPassSmoothing);
+
+    let smoothedTimeline: TrackedFaceMask[][] | null = null;
+    const processingStartMs = performance.now();
+
+    // Optional Pass 1: Scan video tracks first, then smooth bidirectionally (zero lag & gap bridge)
+    if (useTwoPass) {
+      const rawTimeline: TrackedFaceMask[][] = [];
+      const sink = new VideoSampleSink(videoTrack);
+      let scanFrames = 0;
+      let scanPrevTs: number | null = null;
+      let lastScanProgressMs = 0;
+
+      for await (const sample of sink.samples()) {
+        try {
+          if (cancelRequested) {
+            throw new ConversionCanceledError('Processing canceled by user.');
+          }
+
+          sourceCtx.clearRect(0, 0, evenDisplayW, evenDisplayH);
+          sample.draw(sourceCtx, 0, 0, evenDisplayW, evenDisplayH);
+
+          const sampleTs = Number.isFinite(sample.timestamp) ? sample.timestamp : 0;
+          const nominalFrameSec = 1 / estimatedFps;
+          const deltaSec =
+            scanPrevTs !== null
+              ? sampleTs - scanPrevTs
+              : sample.duration > 0 && Number.isFinite(sample.duration)
+                ? sample.duration
+                : nominalFrameSec;
+          const dtFrames =
+            Number.isFinite(deltaSec) && deltaSec > 0
+              ? Math.max(0.25, Math.min(4, deltaSec / nominalFrameSec))
+              : 1;
+          scanPrevTs = sampleTs;
+
+          const shouldDetect =
+            scanFrames === 0 ||
+            config.detectEveryNFrames === 1 ||
+            scanFrames % config.detectEveryNFrames === 0;
+
+          let detections: FaceDetection[] = [];
+          if (shouldDetect) {
+            detections = await detector.detectFromCanvas(
+              sourceCanvas,
+              evenDisplayW,
+              evenDisplayH,
+              preset.scoreThreshold,
+              { tiled: useTiled },
+            );
+          }
+
+          const tracked = tracker.update(detections, evenDisplayW, evenDisplayH, dtFrames);
+          rawTimeline.push(tracked.masks);
+          scanFrames += 1;
+
+          const nowMs = performance.now();
+          if (scanFrames === 1 || nowMs - lastScanProgressMs >= 140) {
+            lastScanProgressMs = nowMs;
+            const elapsedMs = Math.max(1, nowMs - processingStartMs);
+            const scanFps = scanFrames / (elapsedMs / 1000);
+            const scanRatio = Math.min(1, scanFrames / estimatedTotalFrames);
+            const overallProgress = 0.06 + scanRatio * 0.44;
+            const remainingScan = Math.max(0, estimatedTotalFrames - scanFrames);
+            const etaMs =
+              scanFps > 0.1
+                ? Math.round(((remainingScan + estimatedTotalFrames * 0.35) / scanFps) * 1000)
+                : null;
+
+            emitProgress({
+              phase: 'scanning',
+              progress: overallProgress,
+              processedFrames: scanFrames,
+              estimatedTotalFrames,
+              currentFacesDetected: shouldDetect ? detections.length : tracked.masks.length,
+              activeMaskedTracks: tracked.masks.length,
+              fps: Number(scanFps.toFixed(1)),
+              elapsedMs: Math.round(nowMs - overallStartMs),
+              etaMs,
+            });
+          }
+        } finally {
+          sample.close();
+        }
+      }
+
+      smoothedTimeline = smoothTrackTimeline(rawTimeline, {
+        leadInFrames: 3,
+        maxBridgeGap: preset.coastFrames * 2,
+        smoothWindow: 2,
+        frameWidth: evenDisplayW,
+        frameHeight: evenDisplayH,
+      });
+    }
 
     let processedFrames = 0;
     let framesWithFacesCounter = 0;
@@ -569,8 +667,7 @@ async function handleProcessVideo(
     let lastProgressSentMs = 0;
     let lastPreviewSentMs = 0;
     let mediabunnyProgress = 0;
-
-    const processingStartMs = performance.now();
+    const renderStartMs = performance.now();
 
     const processSample = async (sample: VideoSample): Promise<OffscreenCanvas> => {
       if (cancelRequested) {
@@ -582,35 +679,55 @@ async function handleProcessVideo(
       sample.draw(sourceCtx, 0, 0, evenDisplayW, evenDisplayH);
 
       const sampleTimestamp = Number.isFinite(sample.timestamp) ? sample.timestamp : 0;
-      const nominalFrameSec = 1 / estimatedFps;
-      const deltaSec =
-        prevTimestampSec !== null
-          ? sampleTimestamp - prevTimestampSec
-          : sample.duration > 0 && Number.isFinite(sample.duration)
-            ? sample.duration
-            : nominalFrameSec;
-      const dtFrames =
-        Number.isFinite(deltaSec) && deltaSec > 0
-          ? Math.max(0.25, Math.min(4, deltaSec / nominalFrameSec))
-          : 1;
-      prevTimestampSec = sampleTimestamp;
 
-      const shouldDetect =
-        processedFrames === 0 ||
-        config.detectEveryNFrames === 1 ||
-        processedFrames % config.detectEveryNFrames === 0;
+      let activeMasks: TrackedFaceMask[];
+      let currentDetectedCount = 0;
+      let coastedCount = 0;
+      let lowConfidenceCount = 0;
 
-      let detections: FaceDetection[] = [];
-      if (shouldDetect) {
-        detections = await detector.detectFromCanvas(
-          sourceCanvas,
-          evenDisplayW,
-          evenDisplayH,
-          preset.scoreThreshold,
-        );
+      if (smoothedTimeline) {
+        // Pass 2: reuse bidirectional smoothed timeline with zero redundant YuNet runs
+        const idx = Math.min(processedFrames, Math.max(0, smoothedTimeline.length - 1));
+        activeMasks = smoothedTimeline.length > 0 ? smoothedTimeline[idx] : [];
+        currentDetectedCount = activeMasks.length;
+        coastedCount = activeMasks.filter((m) => m.isCoasted).length;
+        lowConfidenceCount = activeMasks.filter((m) => m.score < preset.scoreThreshold + 0.08).length;
+      } else {
+        const nominalFrameSec = 1 / estimatedFps;
+        const deltaSec =
+          prevTimestampSec !== null
+            ? sampleTimestamp - prevTimestampSec
+            : sample.duration > 0 && Number.isFinite(sample.duration)
+              ? sample.duration
+              : nominalFrameSec;
+        const dtFrames =
+          Number.isFinite(deltaSec) && deltaSec > 0
+            ? Math.max(0.25, Math.min(4, deltaSec / nominalFrameSec))
+            : 1;
+        prevTimestampSec = sampleTimestamp;
+
+        const shouldDetect =
+          processedFrames === 0 ||
+          config.detectEveryNFrames === 1 ||
+          processedFrames % config.detectEveryNFrames === 0;
+
+        let detections: FaceDetection[] = [];
+        if (shouldDetect) {
+          detections = await detector.detectFromCanvas(
+            sourceCanvas,
+            evenDisplayW,
+            evenDisplayH,
+            preset.scoreThreshold,
+            { tiled: useTiled },
+          );
+        }
+
+        const tracked = tracker.update(detections, evenDisplayW, evenDisplayH, dtFrames);
+        activeMasks = tracked.masks;
+        currentDetectedCount = shouldDetect ? detections.length : tracked.masks.length;
+        coastedCount = shouldDetect ? tracked.coastedCount : 0;
+        lowConfidenceCount = shouldDetect ? tracked.lowConfidenceCount : 0;
       }
-
-      const tracked = tracker.update(detections, evenDisplayW, evenDisplayH, dtFrames);
 
       // Copy original frame to outputCanvas and composite masks
       outputCtx.clearRect(0, 0, evenDisplayW, evenDisplayH);
@@ -618,14 +735,14 @@ async function handleProcessVideo(
       renderer.applyMasks(
         outputCtx,
         sourceCanvas,
-        tracked.masks,
+        activeMasks,
         config,
         evenDisplayW,
         evenDisplayH,
       );
 
       // Sampled post-mask privacy verification pass (~every 15th frame containing faces)
-      if (config.privacyVerification && tracked.masks.length > 0) {
+      if (config.privacyVerification && activeMasks.length > 0) {
         framesWithFacesCounter += 1;
         if (framesWithFacesCounter === 1 || framesWithFacesCounter % 15 === 0) {
           const verifyThreshold = Math.max(0.7, preset.scoreThreshold + 0.15);
@@ -641,10 +758,10 @@ async function handleProcessVideo(
 
       metrics.recordFrame(
         sampleTimestamp,
-        shouldDetect ? detections.length : tracked.masks.length,
-        tracked.masks,
-        shouldDetect ? tracked.coastedCount : 0,
-        shouldDetect ? tracked.lowConfidenceCount : 0,
+        currentDetectedCount,
+        activeMasks,
+        coastedCount,
+        lowConfidenceCount,
       );
 
       processedFrames += 1;
@@ -655,13 +772,15 @@ async function handleProcessVideo(
 
       if (shouldEmitProgress) {
         lastProgressSentMs = nowMs;
-        const elapsedMs = Math.max(1, nowMs - processingStartMs);
+        const elapsedMs = Math.max(1, nowMs - renderStartMs);
         const currentFps = processedFrames / (elapsedMs / 1000);
-        const frameRatio = Math.min(0.96, processedFrames / estimatedTotalFrames);
-        const normalizedProgress = Math.max(
-          0.06,
-          Math.min(0.96, Math.max(frameRatio, mediabunnyProgress * 0.94 + 0.05)),
-        );
+        const frameRatio = Math.min(1, processedFrames / estimatedTotalFrames);
+        const normalizedProgress = smoothedTimeline
+          ? Math.max(0.5, Math.min(0.96, 0.5 + frameRatio * 0.46))
+          : Math.max(
+              0.06,
+              Math.min(0.96, Math.max(frameRatio * 0.96, mediabunnyProgress * 0.94 + 0.05)),
+            );
         const remainingFrames = Math.max(0, estimatedTotalFrames - processedFrames);
         const etaMs =
           currentFps > 0.1
@@ -693,8 +812,8 @@ async function handleProcessVideo(
           progress: normalizedProgress,
           processedFrames,
           estimatedTotalFrames,
-          currentFacesDetected: shouldDetect ? detections.length : tracked.masks.length,
-          activeMaskedTracks: tracked.masks.length,
+          currentFacesDetected: currentDetectedCount,
+          activeMaskedTracks: activeMasks.length,
           fps: Number(currentFps.toFixed(1)),
           elapsedMs: Math.round(nowMs - overallStartMs),
           etaMs,

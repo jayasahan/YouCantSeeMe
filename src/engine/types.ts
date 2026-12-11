@@ -70,6 +70,10 @@ export interface AnonymizationConfig {
   downscaleTo1080p?: boolean;
   /** Output video bitrate preset ('match-source' default preserves camera fidelity) */
   exportQuality?: ExportQuality;
+  /** Runs 2x2 overlapping tiles + full-frame pass to catch distant background faces */
+  crowdRecallMode?: boolean;
+  /** Runs Pass 1 scan + bidirectional track smoothing (zero entry lag & gap bridging) before encoding */
+  twoPassSmoothing?: boolean;
 }
 
 export interface VideoMetadata {
@@ -104,7 +108,7 @@ export interface FlaggedTimestamp {
 }
 
 export interface ProcessingProgress {
-  phase: 'loading-model' | 'demuxing' | 'processing' | 'finalizing';
+  phase: 'loading-model' | 'demuxing' | 'scanning' | 'processing' | 'finalizing';
   /** 0..1 overall completion */
   progress: number;
   processedFrames: number;

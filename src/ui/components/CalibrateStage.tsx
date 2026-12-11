@@ -196,6 +196,7 @@ export function CalibrateStage({
     config.temporalSmoothing,
     config.privacyVerification,
     config.detectEveryNFrames,
+    config.crowdRecallMode,
     runPreviewFromRawCanvas,
   ]);
 
@@ -592,6 +593,22 @@ export function CalibrateStage({
               checked={config.temporalSmoothing}
               onChange={(checked) =>
                 onChangeConfig({ ...config, temporalSmoothing: checked })
+              }
+            />
+            <PipelineToggleRow
+              label="Two-Pass Bidirectional Tracking"
+              description="Scans tracks first, then smooths backward & forward for zero entry-frame lag."
+              checked={Boolean(config.twoPassSmoothing)}
+              onChange={(checked) =>
+                onChangeConfig({ ...config, twoPassSmoothing: checked })
+              }
+            />
+            <PipelineToggleRow
+              label="High-Recall Crowd Mode"
+              description="Runs 2×2 overlapping tiles to catch tiny distant pedestrians in wide shots."
+              checked={Boolean(config.crowdRecallMode)}
+              onChange={(checked) =>
+                onChangeConfig({ ...config, crowdRecallMode: checked })
               }
             />
             <PipelineToggleRow

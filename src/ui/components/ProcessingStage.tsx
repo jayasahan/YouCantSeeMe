@@ -14,8 +14,9 @@ interface ProcessingStageProps {
 const PHASE_LABELS: Record<ProcessingProgress['phase'], string> = {
   'loading-model': 'LOADING YUNET MODEL',
   demuxing: 'DEMUXING MP4',
-  processing: 'DETECTING & MASKING',
-  finalizing: 'MUXING FAST-START MP4',
+  scanning: 'PASS 1/2 · SCANNING & SMOOTHING TRACKS',
+  processing: 'MASKING & ENCODING VIDEO',
+  finalizing: 'FINALIZING MP4 STREAM',
 };
 
 export function ProcessingStage({
