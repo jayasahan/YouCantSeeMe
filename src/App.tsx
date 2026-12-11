@@ -571,13 +571,31 @@ export function App() {
 
         {/* Architectural Footer */}
         <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-          <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:px-8">
+          <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
             <span className="font-mono-tech text-[10px] tracking-[0.1em] text-[var(--ink-secondary)] uppercase">
               YCSM. — YOUR CONTENT. THEIR PRIVACY.
             </span>
-            <span className="font-mono-tech text-[10px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase">
-              FREE · NO ACCOUNT · NO WATERMARK · 100% BROWSER-LOCAL
-            </span>
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+              <span className="font-mono-tech hidden text-[10px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase md:inline">
+                FREE · NO ACCOUNT · NO WATERMARK · 100% BROWSER-LOCAL
+              </span>
+              <a
+                href="https://github.com/jayasahan/YouCantSeeMe"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono-tech text-[10px] font-semibold tracking-[0.08em] text-[var(--ink-secondary)] uppercase underline-offset-4 hover:text-[var(--ink-primary)] hover:underline"
+              >
+                GitHub
+              </a>
+              <a
+                href="https://github.com/jayasahan/YouCantSeeMe/issues/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono-tech text-[10px] font-semibold tracking-[0.08em] text-[var(--ink-secondary)] uppercase underline-offset-4 hover:text-[var(--ink-primary)] hover:underline"
+              >
+                Feedback / Report Issue
+              </a>
+            </div>
           </div>
         </footer>
 

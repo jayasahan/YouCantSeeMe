@@ -4,19 +4,24 @@
 
 > *People are not unpaid actors in someone else's content.*
 
-YCSM automatically detects, tracks, and aesthetically anonymizes human faces in videos **entirely inside your browser**—no server uploads, no accounts, no watermarks, and **$0 backend compute cost**.
+**Live Demo:** [https://youcantseeme.jayasahan.workers.dev/](https://youcantseeme.jayasahan.workers.dev/)
+
+YCSM automatically detects, tracks, and aesthetically anonymizes human faces in videos **entirely inside your browser**—no server uploads, no accounts, no watermarks, and **\$0 backend compute cost**.
 
 ---
 
-## Key Features (MVP v1.0)
+## Key Capabilities (v1.1)
 
-- **100% Client-Side Privacy Pipeline:** Video bytes never leave the user's device; all decoding, neural inference, tracking, masking, and MP4 muxing run inside a dedicated ES Web Worker.
-- **Ultra-Lightweight Neural Detection:** Powered by OpenCV Zoo's **YuNet (`face_detection_yunet_2023mar.onnx`, ~227 KB)** via **ONNX Runtime Web** (multi-threaded SIMD WASM with automatic single-thread fallback).
-- **Temporal Tracking & Coasting:** 8-state Constant-Velocity Kalman Filter + IoU/centroid association with immediate 1-frame activation and predictive occlusion coasting to prevent frame-to-frame flicker.
-- **Aesthetic Adaptive Masking:** Head-fitted oriented ellipses guided by YuNet's 5 facial landmarks (`Soft Blur`, `Frosted Glass`, and `Mosaic`), with blur intensity dynamically scaled to face size and privacy strength (`Subtle`, `Balanced` [conservative default], `Strict`).
-- **Native Hardware Video I/O:** Built on **WebCodecs** + **Mediabunny** for Fast-Start H.264 MP4 output, rotation baking, VFR timestamp preservation, and lossless original audio passthrough.
-- **Swiss Brutalist × iOS Fluidity UI:** Four-stage creator workflow (`01 INPUT` → `02 CALIBRATE` → `03 PROCESS` → `04 VERIFY & EXPORT`) featuring instant live single-frame AI preview, synchronized Before/After Split-Wipe comparison, clickable Privacy Verification checkpoints, and Paper Light / Obsidian Dark themes.
-- **Built-In 1-Click Demo Clip:** Synthesizes a 4-second 960×540 H.264 street scene locally so visitors can test the entire pipeline immediately without uploading personal footage.
+- **100% Client-Side Privacy Pipeline:** Video bytes never leave your device; decoding, neural detection, tracking, masking, verification, and MP4 muxing run strictly inside an isolated ES Web Worker.
+- **OPFS Disk Streaming (Up to 5 Min · 4K UHD · 250 MB):** Streams encoded MP4 chunks directly to the browser's Origin Private File System (`StreamTarget` via `FileSystemSyncAccessHandle`) so tab RAM stays flat on long 1080p/4K clips, with an optional **Downscale 4K → 1080p** speed toggle.
+- **4-Core Production Multi-Threaded WASM SIMD:** Runs OpenCV Zoo's **YuNet (`face_detection_yunet_2023mar.onnx`, ~227 KB)** via unbundled `/ort/` pthread assets (`WASM THREADED`) with an automatic 1-frame warmup probe and single-threaded fallback.
+- **GPU WebGL2 Optical Gaussian Blur & Source-Matched Quality:** Two-pass separable 13-tap WebGL2 Gaussian blur shader (`Soft Blur`, `Frosted Glass`, `Mosaic`) + source-matched H.264 bitrate presets (`Compact`, `Match Source`, `Master`) + lossless original audio passthrough.
+- **High-Recall Tracking Suite:**
+  - 8-state Constant-Velocity Kalman Filter + IoU association + occlusion coasting.
+  - Optional **2×2 Overlapping Crowd Tiling** for distant pedestrians in wide shots.
+  - Optional **Two-Pass Bidirectional Tracking** (backward entry lead-in + interior gap bridging + zero-phase smoothing).
+- **Click-to-Exempt Consenting Faces ("Keep Me Unblurred"):** Click any face directly on the live preview to keep consenting subjects sharp while automatically anonymizing bystanders—powered by an ephemeral 1-to-1 face+torso color histogram matcher in RAM (**zero biometric database, never stored**).
+- **Swiss Brutalist × iOS Fluidity Studio:** Four-stage creator workflow (`01 INPUT` → `02 CALIBRATE` → `03 PROCESS` → `04 VERIFY & EXPORT`), live single-frame preview, synchronized Before/After Split-Wipe comparison with keyboard shortcuts (`Space`, `M`, `1/2/3`, `←/→`), clickable Privacy Verification checkpoints, unsaved-export confirmation guard, and Paper Light / Obsidian Dark themes.
 
 ---
 
@@ -24,32 +29,34 @@ YCSM automatically detects, tracks, and aesthetically anonymizes human faces in 
 
 ```mermaid
 flowchart LR
-    U["User Video (.mp4/.mov/.webm)"] --> UI["Swiss-iOS UI (Main Thread)"]
+    U["User Video (.mp4/.mov/.webm)"] --> UI["Swiss-iOS UI (Main Thread, 60-120fps)"]
     UI -- "File + Config" --> W["ES Web Worker"]
     W --> DM["Mediabunny Demuxer"]
-    DM -- "Video Samples" --> DET["YuNet ONNX (~227 KB, WASM SIMD)"]
-    DM -- "Audio Passthrough" --> MX["Mediabunny Fast-Start MP4 Muxer"]
-    DET -- "Boxes + 5 Landmarks" --> TRK["IoU + Kalman Tracker + Coasting"]
-    TRK -- "Oriented Ellipses" --> MSK["Adaptive Mask Renderer (OffscreenCanvas)"]
-    MSK -- "Verification + Masked Frame" --> VE["WebCodecs H.264 Encoder"]
+    DM -- "Video Samples" --> DET["YuNet ONNX (~227 KB, 4-Thread WASM SIMD)"]
+    DM -- "Audio Passthrough" --> MX["Mediabunny StreamTarget (OPFS Disk)"]
+    DET -- "Boxes + 5 Landmarks" --> TRK["Kalman / Bidirectional Tracker + Click-to-Exempt"]
+    TRK -- "Oriented Ellipses" --> MSK["WebGL2 Separable Gaussian Blur Shader"]
+    MSK -- "Verification + Masked Frame" --> VE["WebCodecs Hardware H.264 Encoder"]
     VE --> MX
-    MX -- "MP4 Blob (Zero Upload)" --> UI
+    MX -- "Disk-Backed MP4 File (Zero Upload)" --> UI
 ```
 
 ---
 
-## Verified Local Benchmarks & QA
+## Verified Production Benchmarks
 
-Tested end-to-end in Chromium with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` (`WASM THREADED`):
+Measured on the production Vite bundle (`pnpm preview` / Cloudflare Workers with `COOP`/`COEP`):
 
 | Metric | Measured Result |
 |---|---|
+| Active Engine Stack | **`WASM THREADED · WEBGL2 · OPFS`** |
 | Face Detection Model Size | **227 KB** (`face_detection_yunet_2023mar.onnx`, MIT) |
-| Live Single-Frame Preview Latency | **37–62 ms** (`960×540`, 2 faces detected) |
-| Full Pipeline Speed (CPU Multi-Threaded WASM) | **~16.4 FPS** (`96 / 96` frames masked, `2 / 2` unique tracks) |
-| Largest Production Asset | **14.16 MB** raw / **3.87 MB** gzipped (well under Cloudflare Pages 25 MiB limit) |
-| Automated Unit Tests | **38 / 38 passing** (YuNet decoder, Kalman tracker, guardrails, privacy verifier) |
-| Server Uploads / Telemetry | **0 bytes** |
+| Live Single-Frame Preview Latency | **28–44 ms** (`640×360` / `960×540`) |
+| Full Pipeline Throughput | **18.2–21.5 FPS** (`0.8×–0.9×` realtime on CPU + WebGL2) |
+| 55s 360p Clip (1,654 frames, 2× Cadence) | **19.3 FPS** (~1m 15s ETA, AAC audio preserved) |
+| Privacy Verification Pass Rate | **100%** (`7/7` sampled frames verified) |
+| Automated Unit Tests | **53 / 53 passing** (`8` test suites) |
+| Server Compute Cost / Uploads | **\$0/month · 0 bytes uploaded** |
 
 ---
 
@@ -68,33 +75,24 @@ pnpm dev
 |---|---|
 | `pnpm dev` | Starts Vite dev server at `http://localhost:5173` with COOP/COEP headers |
 | `pnpm typecheck` | Runs strict TypeScript typechecking (`tsc --noEmit`) |
-| `pnpm test` | Runs Vitest unit test suite (38 tests) |
-| `pnpm build` | Builds production bundle into `dist/` |
-| `pnpm preview` | Previews production build with COOP/COEP headers |
+| `pnpm test` | Runs Vitest unit test suite (53 tests) |
+| `pnpm build` | Builds production bundle into `dist/` (including unbundled `dist/ort/`) |
+| `pnpm preview` | Previews production bundle at `http://localhost:4173` with COOP/COEP headers |
 
 ---
 
-## Free Zero-Cost Deployment (Cloudflare Pages)
+## Zero-Cost Deployment (Cloudflare Workers Static Assets)
 
-YCSM ships as a pure static site with `public/_headers` preconfigured for `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` (enabling `SharedArrayBuffer` multi-threaded WASM) and immutable caching for `/models/*` and `/assets/*`.
-
-1. Connect this GitHub repository to **Cloudflare Pages** (Free tier).
-2. Set **Build command:** `pnpm build`
-3. Set **Build output directory:** `dist`
-4. Deploy—or run manually via Wrangler:
-   ```bash
-   pnpm build
-   npx wrangler pages deploy dist --project-name ycsm
-   ```
+Configured via [wrangler.jsonc](wrangler.jsonc) and [public/_headers](public/_headers) (`Cross-Origin-Opener-Policy: same-origin` & `Cross-Origin-Embedder-Policy: require-corp`). Pushing to `main` automatically runs GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) and deploys live on Cloudflare at \$0/month.
 
 ---
 
 ## Privacy & Ethical Principles
 
-- No facial identity database or recognition.
-- Zero video uploads and zero use of user footage for training.
+- No facial identity database or biometric recognition.
+- Zero video uploads and zero use of user footage for model training.
 - No mandatory registration, no tracking beacons, and no watermarks.
-- Explicit user control and transparent verification checkpoints.
+- Explicit user control, unsaved-export safety guards, and transparent verification checkpoints.
 - **Limitation Disclosure:** Facial blurring reduces identification risk but does not guarantee complete anonymity. Distinctive clothing, voice, tattoos, reflections, or license plates may still identify individuals. Always review your footage before publishing.
 
 **You Can't See Me — Your content. Their privacy.**

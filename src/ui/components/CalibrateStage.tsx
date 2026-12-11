@@ -322,6 +322,41 @@ export function CalibrateStage({
     }
   };
 
+  // Keyboard shortcuts on Stage 02: Hold 'O' to compare original, ArrowLeft/Right to scrub 0.5s
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key === 'o' || event.key === 'O') {
+        setShowOriginal(true);
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        handleSeekTo(scrubTime - 0.5);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        handleSeekTo(scrubTime + 0.5);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'o' || event.key === 'O') {
+        setShowOriginal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  });
+
   const strengthPreset = PRIVACY_PRESETS[config.privacyStrength];
 
   return (

@@ -215,6 +215,56 @@ export function ReviewExportStage({
     }
   };
 
+  // Keyboard shortcuts: Space (play/pause), M (mute), 1/2/3 (view mode), ArrowLeft/Right (seek or Shift+wipe)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'slider')
+      ) {
+        return;
+      }
+
+      if (event.key === ' ') {
+        if (target?.tagName === 'BUTTON') return;
+        event.preventDefault();
+        void togglePlay();
+      } else if (event.key === 'm' || event.key === 'M') {
+        if (!report.audioPreserved) return;
+        event.preventDefault();
+        toggleMute();
+      } else if (event.key === '1') {
+        setMode('split');
+      } else if (event.key === '2') {
+        setMode('anonymized');
+      } else if (event.key === '3') {
+        setMode('original');
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          setSplitPct((prev) => Math.max(0, prev - 5));
+        } else {
+          seekBoth(Math.max(0, currentTime - 1));
+        }
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          setSplitPct((prev) => Math.min(100, prev + 5));
+        } else {
+          seekBoth(Math.min(duration, currentTime + 1));
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   const verificationPct =
     report.verificationSamplesChecked > 0
       ? `${Math.round(report.verificationPassRate * 100)}%`
@@ -459,6 +509,14 @@ export function ReviewExportStage({
                   <Volume2 className="h-4 w-4" aria-hidden="true" />
                 )}
               </button>
+            </div>
+            <div className="mt-2.5 hidden items-center justify-between border-t border-[var(--border-hairline)] pt-2 sm:flex">
+              <span className="font-mono-tech text-[9px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase">
+                SPACE PLAY/PAUSE · M MUTE · 1/2/3 VIEW · ←/→ SEEK · SHIFT+←/→ WIPE
+              </span>
+              <span className="font-mono-tech text-[9px] tracking-[0.08em] text-[var(--ink-secondary)] uppercase">
+                SYNCHRONIZED DUAL PLAYBACK
+              </span>
             </div>
           </div>
         </div>
