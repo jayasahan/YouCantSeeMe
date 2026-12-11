@@ -40,6 +40,14 @@ export function formatEta(ms: number | null): string {
   return `${mins}m ${secs.toString().padStart(2, '0')}s`;
 }
 
+export function formatBitrate(bps?: number): string {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return '—';
+  if (bps >= 1_000_000) {
+    return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+  }
+  return `${Math.round(bps / 1_000)} kbps`;
+}
+
 export function formatBackendLabel(backend: InferenceBackend | null): string {
   switch (backend) {
     case 'webgpu':

@@ -22,6 +22,8 @@ export interface BuildPrivacyReportParams {
   outputSizeBytes: number;
   audioPreserved: boolean;
   storageMode?: 'opfs' | 'memory';
+  blurEngine?: 'webgl2' | 'canvas2d';
+  outputBitrateBps?: number;
 }
 
 /**
@@ -174,6 +176,8 @@ export class PrivacyMetricsCollector {
       outputSizeBytes: Math.max(0, params.outputSizeBytes),
       audioPreserved: params.audioPreserved,
       storageMode: params.storageMode,
+      blurEngine: params.blurEngine,
+      outputBitrateBps: params.outputBitrateBps,
     };
   }
 }

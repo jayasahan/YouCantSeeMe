@@ -20,6 +20,7 @@ import type {
 } from '@/engine/types';
 import {
   formatBackendLabel,
+  formatBitrate,
   formatBytes,
   formatTimestamp,
 } from '@/ui/format';
@@ -475,6 +476,7 @@ export function ReviewExportStage({
               </span>
               <span className="font-mono-tech text-[10px] font-semibold text-[var(--ink-secondary)]">
                 {formatBackendLabel(report.backendUsed)}
+                {report.blurEngine === 'webgl2' ? ' · WEBGL2' : ''}
                 {report.storageMode ? ` · ${report.storageMode === 'opfs' ? 'OPFS' : 'RAM'}` : ''}
               </span>
             </div>
@@ -502,6 +504,11 @@ export function ReviewExportStage({
               <ReportCell
                 label="AUDIO PRESERVED"
                 value={report.audioPreserved ? 'YES' : 'NONE'}
+                sub={
+                  report.outputBitrateBps
+                    ? `OUT ${formatBitrate(report.outputBitrateBps)}`
+                    : undefined
+                }
               />
               <ReportCell
                 label="VERIFICATION PASS"

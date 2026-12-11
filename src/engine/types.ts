@@ -6,6 +6,7 @@
 
 export type PrivacyStrength = 'subtle' | 'balanced' | 'strict';
 export type MaskStyle = 'soft-blur' | 'frosted' | 'pixelate';
+export type ExportQuality = 'compact' | 'match-source' | 'master';
 export type InferenceBackend = 'webgpu' | 'wasm-threaded' | 'wasm-single';
 
 export interface Point2D {
@@ -67,6 +68,8 @@ export interface AnonymizationConfig {
   detectEveryNFrames: 1 | 2;
   /** Optional downscale for >1080p (4K) sources to 1080p for faster browser export */
   downscaleTo1080p?: boolean;
+  /** Output video bitrate preset ('match-source' default preserves camera fidelity) */
+  exportQuality?: ExportQuality;
 }
 
 export interface VideoMetadata {
@@ -84,6 +87,8 @@ export interface VideoMetadata {
   hasAudio: boolean;
   videoCodec: string | null;
   audioCodec: string | null;
+  /** Average input video bitrate in bits per second (when computable from container) */
+  averageBitrateBps?: number;
 }
 
 export interface GuardrailIssue {
@@ -130,6 +135,10 @@ export interface PrivacyReport {
   audioPreserved: boolean;
   /** Where the exported MP4 was assembled ('opfs' disk stream vs 'memory' buffer) */
   storageMode?: 'opfs' | 'memory';
+  /** Active facial blur acceleration engine ('webgl2' GPU shader or 'canvas2d' fallback) */
+  blurEngine?: 'webgl2' | 'canvas2d';
+  /** Measured output video bitrate in bits per second */
+  outputBitrateBps?: number;
 }
 
 export interface AnonymizationResult {

@@ -1,5 +1,6 @@
 import { PRIVACY_PRESETS } from '../constants';
 import type { AnonymizationConfig, TrackedFaceMask } from '../types';
+import { WebGL2GaussianBlur } from './webglBlur';
 
 export type AnyCanvas = OffscreenCanvas | HTMLCanvasElement;
 export type AnyCanvas2DContext = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
@@ -185,12 +186,22 @@ export class FaceMaskRenderer {
   private mosaicCanvas: AnyCanvas | null = null;
   private mosaicCtx: AnyCanvas2DContext | null = null;
 
+  private roiCanvas: AnyCanvas | null = null;
+  private roiCtx: AnyCanvas2DContext | null = null;
+
+  private webglBlur = new WebGL2GaussianBlur();
+  private usedWebgl = false;
+
   private grainTile: AnyCanvas | null = null;
   private grainPattern: CanvasPattern | null = null;
 
   private allocatedWidth = 0;
   private allocatedHeight = 0;
   private supportsFilter = false;
+
+  public getBlurEngine(): 'webgl2' | 'canvas2d' {
+    return this.usedWebgl || this.webglBlur.isAvailable() ? 'webgl2' : 'canvas2d';
+  }
 
   private ensureScratchCanvases(width: number, height: number): void {
     const targetW = Math.max(1, Math.ceil(width));
@@ -321,66 +332,96 @@ export class FaceMaskRenderer {
       return;
     }
 
-    // Step 1: Extract ROI onto blurCanvas
-    blurCtx.save();
-    blurCtx.globalCompositeOperation = 'source-over';
-    blurCtx.globalAlpha = 1;
-    blurCtx.filter = 'none';
-    blurCtx.clearRect(0, 0, roiW, roiH);
-    blurCtx.drawImage(sourceCanvas, roiX, roiY, roiW, roiH, 0, 0, roiW, roiH);
-    blurCtx.restore();
+    // Step 1-3: Try GPU-accelerated WebGL2 Two-Pass Separable Gaussian Blur first
+    let blurredViaWebgl = false;
+    if (this.webglBlur.isAvailable()) {
+      if (!this.roiCanvas) {
+        this.roiCanvas = createScratchCanvas(roiW, roiH);
+        this.roiCtx = get2DContext(this.roiCanvas);
+      } else if (this.roiCanvas.width !== roiW || this.roiCanvas.height !== roiH) {
+        this.roiCanvas.width = roiW;
+        this.roiCanvas.height = roiH;
+      }
 
-    // Step 2: Fast downscale low-pass pass onto workCanvas (guaranteed blur everywhere)
-    const downsampleFactor = clamp(blurRadius / 2.6, 2.5, 11);
-    const downW = Math.max(4, Math.min(roiW, Math.round(roiW / downsampleFactor)));
-    const downH = Math.max(4, Math.min(roiH, Math.round(roiH / downsampleFactor)));
+      const rCtx = this.roiCtx!;
+      rCtx.clearRect(0, 0, roiW, roiH);
+      rCtx.drawImage(sourceCanvas, roiX, roiY, roiW, roiH, 0, 0, roiW, roiH);
 
-    workCtx.save();
-    workCtx.globalCompositeOperation = 'source-over';
-    workCtx.globalAlpha = 1;
-    workCtx.filter = 'none';
-    workCtx.imageSmoothingEnabled = true;
-    workCtx.imageSmoothingQuality = 'high';
-    workCtx.clearRect(0, 0, downW, downH);
-    workCtx.drawImage(blurCanvas, 0, 0, roiW, roiH, 0, 0, downW, downH);
+      const glOut = this.webglBlur.blurCanvasRoi(this.roiCanvas, roiW, roiH, blurRadius);
+      if (glOut) {
+        maskCtx.save();
+        maskCtx.globalCompositeOperation = 'source-over';
+        maskCtx.globalAlpha = 1;
+        maskCtx.filter = 'none';
+        maskCtx.imageSmoothingEnabled = true;
+        maskCtx.imageSmoothingQuality = 'high';
+        maskCtx.clearRect(0, 0, roiW, roiH);
+        maskCtx.drawImage(glOut, 0, 0, glOut.width, glOut.height, 0, 0, roiW, roiH);
+        blurredViaWebgl = true;
+        this.usedWebgl = true;
+      }
+    }
 
-    // Intermediate second pass for smoother Gaussian kernel when blurRadius is large
-    if (blurRadius >= 22 && downW >= 8 && downH >= 8) {
-      const tinyW = Math.max(3, Math.round(downW * 0.62));
-      const tinyH = Math.max(3, Math.round(downH * 0.62));
+    if (!blurredViaWebgl) {
+      // Fallback Step 1: Extract ROI onto blurCanvas
       blurCtx.save();
-      blurCtx.imageSmoothingEnabled = true;
-      blurCtx.imageSmoothingQuality = 'high';
-      blurCtx.drawImage(workCanvas, 0, 0, downW, downH, 0, 0, tinyW, tinyH);
+      blurCtx.globalCompositeOperation = 'source-over';
+      blurCtx.globalAlpha = 1;
+      blurCtx.filter = 'none';
+      blurCtx.clearRect(0, 0, roiW, roiH);
+      blurCtx.drawImage(sourceCanvas, roiX, roiY, roiW, roiH, 0, 0, roiW, roiH);
       blurCtx.restore();
-      workCtx.drawImage(blurCanvas, 0, 0, tinyW, tinyH, 0, 0, downW, downH);
-    }
 
-    // Software separable box-blur fallback when ctx.filter is unavailable
-    if (!this.supportsFilter) {
-      const imgData = workCtx.getImageData(0, 0, downW, downH);
-      const boxRadius = clamp(Math.round(blurRadius / downsampleFactor) + 1, 1, 6);
-      applySeparableBoxBlur(imgData, boxRadius, 2);
-      workCtx.putImageData(imgData, 0, 0);
-    }
-    workCtx.restore();
+      // Fallback Step 2: Fast downscale low-pass pass onto workCanvas
+      const downsampleFactor = clamp(blurRadius / 2.6, 2.5, 11);
+      const downW = Math.max(4, Math.min(roiW, Math.round(roiW / downsampleFactor)));
+      const downH = Math.max(4, Math.min(roiH, Math.round(roiH / downsampleFactor)));
 
-    // Step 3: Upscale onto maskCanvas (with native Gaussian ctx.filter if supported)
-    maskCtx.save();
-    maskCtx.globalCompositeOperation = 'source-over';
-    maskCtx.globalAlpha = 1;
-    maskCtx.imageSmoothingEnabled = true;
-    maskCtx.imageSmoothingQuality = 'high';
-    maskCtx.clearRect(0, 0, roiW, roiH);
+      workCtx.save();
+      workCtx.globalCompositeOperation = 'source-over';
+      workCtx.globalAlpha = 1;
+      workCtx.filter = 'none';
+      workCtx.imageSmoothingEnabled = true;
+      workCtx.imageSmoothingQuality = 'high';
+      workCtx.clearRect(0, 0, downW, downH);
+      workCtx.drawImage(blurCanvas, 0, 0, roiW, roiH, 0, 0, downW, downH);
 
-    if (this.supportsFilter) {
-      const polishBlurPx = clamp(blurRadius * 0.42, 3, 24);
-      maskCtx.filter = `blur(${polishBlurPx.toFixed(1)}px)`;
-    } else {
+      if (blurRadius >= 22 && downW >= 8 && downH >= 8) {
+        const tinyW = Math.max(3, Math.round(downW * 0.62));
+        const tinyH = Math.max(3, Math.round(downH * 0.62));
+        blurCtx.save();
+        blurCtx.imageSmoothingEnabled = true;
+        blurCtx.imageSmoothingQuality = 'high';
+        blurCtx.drawImage(workCanvas, 0, 0, downW, downH, 0, 0, tinyW, tinyH);
+        blurCtx.restore();
+        workCtx.drawImage(blurCanvas, 0, 0, tinyW, tinyH, 0, 0, downW, downH);
+      }
+
+      if (!this.supportsFilter) {
+        const imgData = workCtx.getImageData(0, 0, downW, downH);
+        const boxRadius = clamp(Math.round(blurRadius / downsampleFactor) + 1, 1, 6);
+        applySeparableBoxBlur(imgData, boxRadius, 2);
+        workCtx.putImageData(imgData, 0, 0);
+      }
+      workCtx.restore();
+
+      // Fallback Step 3: Upscale onto maskCanvas
+      maskCtx.save();
+      maskCtx.globalCompositeOperation = 'source-over';
+      maskCtx.globalAlpha = 1;
+      maskCtx.imageSmoothingEnabled = true;
+      maskCtx.imageSmoothingQuality = 'high';
+      maskCtx.clearRect(0, 0, roiW, roiH);
+
+      if (this.supportsFilter) {
+        const polishBlurPx = clamp(blurRadius * 0.42, 3, 24);
+        maskCtx.filter = `blur(${polishBlurPx.toFixed(1)}px)`;
+      } else {
+        maskCtx.filter = 'none';
+      }
+      maskCtx.drawImage(workCanvas, 0, 0, downW, downH, 0, 0, roiW, roiH);
       maskCtx.filter = 'none';
     }
-    maskCtx.drawImage(workCanvas, 0, 0, downW, downH, 0, 0, roiW, roiH);
-    maskCtx.filter = 'none';
 
     // Step 4: Frosted glass aesthetic tint + deterministic micro-grain
     if (isFrosted) {

@@ -122,4 +122,5 @@ export const DEFAULT_ANONYMIZATION_CONFIG: AnonymizationConfig = {
   privacyVerification: true,
   detectEveryNFrames: 1,
   downscaleTo1080p: false,
+  exportQuality: 'match-source',
 };

@@ -36,6 +36,7 @@ import {
   createOpfsExportSession,
   type OpfsExportSession,
 } from './opfsStream';
+import { computeExportBitrateBps } from './qualityConfig';
 import type { WorkerRequest, WorkerResponse } from './workerProtocol';
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
@@ -260,6 +261,10 @@ async function handleInspectVideo(
       hasAudio: audioTrack !== null,
       videoCodec,
       audioCodec,
+      averageBitrateBps:
+        Number.isFinite(packetStats.averageBitrate) && packetStats.averageBitrate > 0
+          ? Math.round(packetStats.averageBitrate)
+          : undefined,
     };
 
     const issues = validateVideoGuardrails(metadata);
@@ -700,6 +705,19 @@ async function handleProcessVideo(
       return outputCanvas;
     };
 
+    const targetBitrateBps = computeExportBitrateBps({
+      quality: config.exportQuality ?? 'match-source',
+      sourceBitrateBps:
+        Number.isFinite(packetStats.averageBitrate) && packetStats.averageBitrate > 0
+          ? packetStats.averageBitrate
+          : undefined,
+      sourceWidth: displayW,
+      sourceHeight: displayH,
+      outputWidth: evenDisplayW,
+      outputHeight: evenDisplayH,
+      fps: estimatedFps,
+    });
+
     const { conversion, opfsSession, bufferTarget, audioPreserved } =
       await initializeConversionWithFallbacks(input, audioTrack !== null, {
         allowTransformationMetadata: false,
@@ -707,7 +725,10 @@ async function handleProcessVideo(
         height: evenDisplayH,
         fit: 'fill',
         codec: 'avc',
-        quality: new Quality('high'),
+        quality: new Quality({
+          bitrate: targetBitrateBps,
+          bitrateMode: 'variable',
+        }),
         forceTranscode: true,
         process: processSample,
       });
@@ -748,6 +769,9 @@ async function handleProcessVideo(
       // Sweep any older temp files while keeping the newly finalized OPFS export intact
       void cleanupOpfsTempFiles(opfsSession.fileName);
 
+      const measuredBitrateBps =
+        durationSec > 0 ? Math.round((outputFile.size * 8) / durationSec) : undefined;
+
       const report = metrics.buildReport({
         uniqueTracksCreated: tracker.getTotalUniqueTracks(),
         processingTimeMs: totalProcessingMs,
@@ -756,6 +780,8 @@ async function handleProcessVideo(
         outputSizeBytes: outputFile.size,
         audioPreserved,
         storageMode: 'opfs',
+        blurEngine: renderer.getBlurEngine(),
+        outputBitrateBps: measuredBitrateBps,
       });
 
       postResponse({
@@ -772,6 +798,11 @@ async function handleProcessVideo(
         throw new Error('MP4 muxing finished with an empty output buffer.');
       }
 
+      const measuredBitrateBps =
+        durationSec > 0
+          ? Math.round((outputBuffer.byteLength * 8) / durationSec)
+          : undefined;
+
       const report = metrics.buildReport({
         uniqueTracksCreated: tracker.getTotalUniqueTracks(),
         processingTimeMs: totalProcessingMs,
@@ -780,6 +811,8 @@ async function handleProcessVideo(
         outputSizeBytes: outputBuffer.byteLength,
         audioPreserved,
         storageMode: 'memory',
+        blurEngine: renderer.getBlurEngine(),
+        outputBitrateBps: measuredBitrateBps,
       });
 
       postResponse(

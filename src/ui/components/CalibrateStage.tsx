@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   AnonymizationConfig,
+  ExportQuality,
   FramePreviewResult,
   GuardrailIssue,
   MaskStyle,
@@ -18,7 +19,8 @@ import type {
   VideoMetadata,
 } from '@/engine/types';
 import { MASK_STYLE_META, PRIVACY_PRESETS } from '@/engine/constants';
-import { formatBytes, formatDuration, formatTimestamp } from '@/ui/format';
+import { EXPORT_QUALITY_PRESETS } from '@/engine/video/qualityConfig';
+import { formatBitrate, formatBytes, formatDuration, formatTimestamp } from '@/ui/format';
 import { SPRING_SNAPPY } from '@/ui/motion';
 
 interface CalibrateStageProps {
@@ -37,6 +39,7 @@ interface CalibrateStageProps {
 
 const STRENGTH_ORDER: readonly PrivacyStrength[] = ['subtle', 'balanced', 'strict'];
 const MASK_STYLE_ORDER: readonly MaskStyle[] = ['soft-blur', 'frosted', 'pixelate'];
+const QUALITY_ORDER: readonly ExportQuality[] = ['compact', 'match-source', 'master'];
 const QUICK_JUMPS = [
   { label: 'START', ratio: 0.02 },
   { label: '25%', ratio: 0.25 },
@@ -525,6 +528,62 @@ export function CalibrateStage({
             </p>
           </div>
 
+          {/* 2.5. Export Video Quality (Source-Matched Bitrate) */}
+          <div className="brutal-border bg-[var(--bg-surface)] p-4">
+            <div className="flex items-center justify-between">
+              <span className="font-mono-tech text-[11px] font-bold tracking-[0.1em] text-[var(--ink-primary)] uppercase">
+                EXPORT QUALITY
+              </span>
+              {metadata.averageBitrateBps && (
+                <span className="font-mono-tech text-[10px] text-[var(--ink-secondary)]">
+                  SRC {formatBitrate(metadata.averageBitrateBps)}
+                </span>
+              )}
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="Output video quality preset"
+              className="mt-3 grid grid-cols-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
+            >
+              {QUALITY_ORDER.map((qId) => {
+                const qMeta = EXPORT_QUALITY_PRESETS[qId];
+                const activeQuality = config.exportQuality ?? 'match-source';
+                const isSelected = activeQuality === qId;
+                return (
+                  <button
+                    key={qId}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() =>
+                      onChangeConfig({ ...config, exportQuality: qId })
+                    }
+                    className={`relative cursor-pointer rounded-md py-2 text-xs font-semibold ${
+                      isSelected
+                        ? 'text-[var(--ink-primary)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {isSelected && (
+                      <motion.span
+                        layoutId="quality-pill"
+                        transition={SPRING_SNAPPY}
+                        className="pointer-events-none absolute inset-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="pointer-events-none relative z-10">{qMeta.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              {EXPORT_QUALITY_PRESETS[config.exportQuality ?? 'match-source'].shortDesc}
+            </p>
+          </div>
+
           {/* 3. Pipeline Toggles */}
           <div className="brutal-border divide-y divide-[var(--border-hairline)] bg-[var(--bg-surface)]">
             <PipelineToggleRow
@@ -602,7 +661,11 @@ export function CalibrateStage({
                     ? `PRESERVED${metadata.audioCodec ? ` (${metadata.audioCodec.split('.')[0].toUpperCase()})` : ''}`
                     : 'NONE'
                 }
-                fullWidth
+              />
+              <SpecCell
+                label="BITRATE"
+                value={formatBitrate(metadata.averageBitrateBps)}
+                borderLeft
               />
             </dl>
           </div>
